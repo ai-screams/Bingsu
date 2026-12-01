@@ -632,7 +632,7 @@ def test_cli_libraries_follow_the_trees_dependencies(tmp_path):
     base = '[package]\nname = "bingsu"\n\n[dependencies]\nbingsu-core = { path = "../bingsu-core" }\n\n[features]\n# bingsu-match = later\nprobe = ["dep:bingsu-match"]\n'
     assert product.cli_libraries(tree(with_match)) == ("bingsu_match",)
     assert product.cli_libraries(tree(base)) == ()
-    with_yaml = with_match.replace("[features]", 'yaml-rust2 = { version = "=0.13.0", default-features = false }\n\n[features]')
+    with_yaml = with_match.replace("[features]", 'yaml-rust2 = { version = "=0.13.2", default-features = false }\n\n[features]')
     assert product.cli_libraries(tree(with_yaml)) == ("bingsu_match", "yaml_rust2")
     with_memchr = with_yaml.replace("[features]", 'memchr = { version = "=2.8.3", default-features = false, features = ["std"] }\n\n[features]')
     assert product.cli_libraries(tree(with_memchr)) == ("bingsu_match", "yaml_rust2", "memchr")
