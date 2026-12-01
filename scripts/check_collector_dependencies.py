@@ -21,7 +21,7 @@ TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-
 GIT_PINS = {"gix-index": "0.58.0", "gix-pack": "0.77.0", "gix-object": "0.66.1",
             "gix-config": "0.62.2", "gix-ref": "0.69.1", "gix-ignore": "0.24.1",
             "gix-attributes": "0.37.1", "gix-revwalk": "0.38.0",
-            "gix-utils": "0.5.2", "gix-error": "0.5.2", "gix-zlib": "0.4.0"}
+            "gix-utils": "0.5.2", "gix-error": "0.5.3", "gix-zlib": "0.4.0"}
 # Required by the lower crates themselves; nothing here enables them.
 GIT_FEATURES = {"gix-object": "sha1", "gix-utils": "bstr,interrupt,progress", "gix-error": "bstr"}
 FORBIDDEN_PACKAGES = {"gix", "gix-diff", "gix-status", "gix-filter", "gix-worktree",

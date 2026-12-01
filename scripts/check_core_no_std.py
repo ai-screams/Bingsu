@@ -51,7 +51,7 @@ CORE_GRAPH = {
     # TOML for the config model (M3a S1): `parse` without `std`. Its nesting
     # caps rely on the `unbounded` feature staying off; this pin keeps it so.
     ("toml", "1.2.1+spec-1.1.0", CRATES_IO): (("parse",), ("lib",)),
-    ("toml_parser", "1.1.5+spec-1.1.0", CRATES_IO): (("alloc",), ("lib",)),
+    ("toml_parser", "1.1.6+spec-1.1.0", CRATES_IO): (("alloc",), ("lib",)),
     ("toml_datetime", "1.1.3+spec-1.1.0", CRATES_IO): (("alloc",), ("lib",)),
     ("serde_spanned", "1.1.3", CRATES_IO): (("alloc",), ("lib",)),
     ("winnow", "1.0.4", CRATES_IO): ((), ("lib",)),
@@ -69,18 +69,18 @@ BINGSU_GRAPH = {
     # other feature turned on fails here. regex-syntax's
     # `default` comes from proptest in the workspace resolution.
     ("bingsu-match", "0.1.0-rc.1", "crates/bingsu-match/Cargo.toml"): ((), ("lib",)),
-    ("regex", "1.13.1", CRATES_IO): (
+    ("regex", "1.13.2", CRATES_IO): (
         ("std", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat",
          "unicode-perl", "unicode-script", "unicode-segment"),
         ("lib",),
     ),
-    ("regex-automata", "0.4.18", CRATES_IO): (
+    ("regex-automata", "0.4.19", CRATES_IO): (
         ("alloc", "dfa-search", "meta", "nfa-pikevm", "nfa-thompson", "std", "syntax", "unicode",
          "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl",
          "unicode-script", "unicode-segment", "unicode-word-boundary"),
         ("lib",),
     ),
-    ("regex-syntax", "0.8.11", CRATES_IO): (
+    ("regex-syntax", "0.8.12", CRATES_IO): (
         ("default", "std", "unicode", "unicode-age", "unicode-bool", "unicode-case",
          "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment"),
         ("lib",),
@@ -91,7 +91,7 @@ BINGSU_GRAPH = {
     # its YAML value type, which bingsu does not use). No build script and no
     # proc-macro. hashbrown's features are the workspace resolution (the
     # collector's Git crates use it too).
-    ("yaml-rust2", "0.13.0", CRATES_IO): ((), ("lib",)),
+    ("yaml-rust2", "0.13.2", CRATES_IO): ((), ("lib",)),
     ("arraydeque", "0.5.1", CRATES_IO): (("default", "std"), ("lib",)),
     ("hashlink", "0.12.2", CRATES_IO): ((), ("lib",)),
     ("hashbrown", "0.17.1", CRATES_IO): (
