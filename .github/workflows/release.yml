@@ -196,7 +196,10 @@ jobs:
       # The bytes are read and checked against the build's record, and the
       # folder an archive holds is staged. Nothing from the archive runs here,
       # and no repository code runs once the certificate is imported: after the
-      # import only `codesign`, `ditto`, `shasum` and `notarytool` are used.
+      # import the run steps use only `security`, `grep`, `awk`, `codesign`,
+      # `mkdir`, `ditto`, `shasum`, `cut`, `xcrun notarytool` and `jq` besides
+      # shell builtins, and besides the import action's own post step the only
+      # later action is the pinned upload.
       - name: Unpack the payload and stage the archive folder (no execution)
         run: |
           set -euo pipefail
@@ -258,7 +261,10 @@ jobs:
           status="$(jq -r '.status // ""' "$RUNNER_TEMP/notary-result.json")"
           echo "Notarization status: $status" >> "$GITHUB_STEP_SUMMARY"
           if [ "$status" != Accepted ]; then
-            xcrun notarytool log "$id" --keychain-profile bingsu-notary || true
+            # The full log goes to a file: only the verdict and each issue's
+            # severity, message and path reach the public job log.
+            xcrun notarytool log "$id" --keychain-profile bingsu-notary "$RUNNER_TEMP/notary-log.json" > /dev/null || true
+            jq '{status, statusSummary, issues: [.issues[]? | {severity, message, path}]}' "$RUNNER_TEMP/notary-log.json" || true
             exit 1
           fi
       # Nothing after this step changes the zip's bytes.
@@ -415,24 +421,42 @@ jobs:
           python3 scripts/release_tool.py verify-archive --dir "$RUNNER_TEMP/release" --version "$VERSION" \
             --target "$TARGET" --rustc "$RELEASE_RUST" --manifest "$RUNNER_TEMP/build/manifest.json" \
             --extract-to "$RUNNER_TEMP/extract"
+      # Apple's Developer ID requirement, as in the designated requirement
+      # codesign writes for these files without its identifier and team
+      # clauses: a chain to Apple's root, the Developer ID intermediate
+      # (6.2.6) and a Developer ID Application leaf (6.1.13). `--verify`
+      # alone accepts an ad-hoc signature, and matching the certificate's name
+      # would accept a self-signed certificate of the same name. The leading
+      # `=` makes the argument requirement text, not a file path. Nothing here
+      # prints the certificate subject. An ad-hoc or unsigned copy, an Apple
+      # platform binary and a Mac App Store app fail it. Any team's Developer
+      # ID Application signature passes, and notarization is not checked here.
       - name: Signature of the three files (tag run)
         if: env.DRY_RUN == 'false' && runner.os == 'macOS'
         run: |
           set -euo pipefail
           folder="$RUNNER_TEMP/extract/bingsu-$VERSION-$TARGET"
+          req='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
           for name in bingsu bingsu-prompt bingsu-collect; do
-            codesign --verify --strict --verbose=2 "$folder/$name"
-            codesign -dv "$folder/$name" 2>&1 | grep -F 'Authority=Developer ID Application'
+            codesign --verify --strict --verbose=2 --test-requirement="=$req" "$folder/$name"
           done
       # The format of spctl's answer for a bare executable is fixed by the
-      # signing rehearsal; until then the answer is recorded, not judged.
+      # signing rehearsal; until then the answer is recorded, not judged. The
+      # record shows Gatekeeper's verdict and its source (notarized or not):
+      # `--type execute` gives a bare executable the same answer either way,
+      # `--type open` with the primary-signature context does not. Only the
+      # verdict line, `source=` and `origin=` are kept, the subject on
+      # `origin=` is replaced, and any other line is dropped. `origin=` is not
+      # proof of the Apple chain; the requirement check above is. Without
+      # pipefail the pipeline's status is sed's, so spctl's answer cannot fail
+      # the job; the copy, the quarantine attribute or the summary write can.
       - name: Gatekeeper's answer for a quarantined copy (tag run, recorded)
         if: env.DRY_RUN == 'false' && runner.os == 'macOS'
         run: |
           folder="$RUNNER_TEMP/extract/bingsu-$VERSION-$TARGET"
           cp "$folder/bingsu" "$RUNNER_TEMP/quarantined"
           xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$RUNNER_TEMP/quarantined"
-          { echo '```'; spctl --assess --type execute -vv "$RUNNER_TEMP/quarantined" 2>&1 || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; spctl --assess --type open --context context:primary-signature -vv "$RUNNER_TEMP/quarantined" 2>&1 | sed -n -E '1p; /^source=/p; s/^(origin=[^:]*:).*/\1 <subject redacted>/p' || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Install zsh
         if: matrix.kind == 'runner' && runner.os == 'Linux'
         run: |
