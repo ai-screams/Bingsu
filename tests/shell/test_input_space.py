@@ -48,17 +48,26 @@ def cell(screen, row, col):
 
 def run_line(shell, screen, line):
     """Run `line` and wait until the prompt after it is drawn and stays still. The prompt
-    judged is the one after `line` itself: Session.run would add a marker command."""
+    judged is the one after `line` itself: Session.run would add a marker command. The old
+    prompt is read and settled first, and completion is the next prompt's marker drawn after
+    the typed line in the new output, not a moved cursor row."""
     if shell == "zsh":
         enter(screen, line)
         return
     session = screen.session
-    row = screen.cursor()[0]
     session._ready()  # fish 4.9 drops input until its prompt is up, and asks the terminal questions
+    assert screen.wait(lambda v: True, stable=True), screen.lines()
+    seen = session.log.tell()
     session.p.sendline(line)
     if session.prompt_end:
         session.expect(re.compile(rb"\x1b\]133;B"))
-    ok = screen.wait(lambda v: v.cursor()[0] > row, stable=True)
+
+    def drawn(v):
+        new = session.log.getvalue()[seen:]
+        at = new.find(line.encode())
+        return at >= 0 and any(m in new[at:] for m in (MARKER.encode(), "\u2717".encode()))
+
+    ok = screen.wait(drawn, stable=True)
     assert ok, (screen.lines(), screen.cursor())
 
 
