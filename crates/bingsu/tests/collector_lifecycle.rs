@@ -755,13 +755,54 @@ fn reap_and_publish(report: &SupervisionReport) -> (u64, u64) {
     }
 }
 
-// Complete를 보내고 곧 끝난 collector는 결과를 발행하기 전에 거둔다. 발행 입출력이 느려도 그동안 좀비로
-// 남지 않는다. 이것을 실패시키는 것: Complete 뒤의 이른 회수를 지우는 것(발행 뒤의 회수 루프가 거둬 회수가
-// 발행 뒤가 된다).
+/// The worker outlived the whole early wait: reaped after publication, and
+/// publication at least `REAP_WAIT_NS` after Complete. A busy runner can
+/// delay even an immediate exit that long; a supervisor that does not wait
+/// publishes sooner.
+fn outlived_the_wait(lifecycle: &commands::collector_supervisor::Lifecycle) -> bool {
+    match (
+        lifecycle.completed,
+        lifecycle.publish_started,
+        lifecycle.reaped,
+    ) {
+        (Some(completed), Some(publish), Some(reaped)) => {
+            reaped > publish && publish.saturating_sub(completed) >= REAP_WAIT_NS
+        }
+        _ => false,
+    }
+}
+
+// 다시 돌리는 것은 작업 프로세스가 이른 대기의 상한을 다 넘긴 경우뿐이다. 이것을 실패시키는 것: 상한 조건을 빼서
+// 발행 뒤 회수를 모두 다시 돌리는 것(기다리지 않은 회차까지 다시 돈다), 발행 전 회수를 다시 돌리는 것.
+#[test]
+fn only_a_worker_that_outlived_the_wait_runs_again() {
+    let lifecycle = |completed, publish, reaped| commands::collector_supervisor::Lifecycle {
+        completed: Some(completed),
+        publish_started: Some(publish),
+        reaped: Some(reaped),
+        ..Default::default()
+    };
+    assert!(outlived_the_wait(&lifecycle(0, 5_000_000, 5_000_001)));
+    assert!(!outlived_the_wait(&lifecycle(0, 4_999_999, 5_000_000)));
+    assert!(!outlived_the_wait(&lifecycle(0, 6_000_000, 1_000_000)));
+    assert!(!outlived_the_wait(
+        &commands::collector_supervisor::Lifecycle::default()
+    ));
+}
+
+// Complete를 보내고 곧 끝난 collector는 결과를 발행하기 전에 거둔다. 발행 입출력이 느려도 그동안 좀비로 남지
+// 않는다. 바쁜 runner에서는 곧 끝나는 것도 5 ms를 넘길 수 있어, 상한을 다 넘긴 경우만 세 번까지 다시 돌리고
+// 마지막에는 발행 전 회수를 그대로 단언한다. 이것을 실패시키는 것: Complete 뒤의 이른 회수를 지우는 것(EOF 직후에
+// 발행하고 회수는 그 뒤라 다시 돌지 않고 실패), 기다리기만 하고 거두지 않는 것(매번 상한을 다 써 세 번 다시 돌고
+// 마지막 단언에서 실패).
 #[test]
 fn a_completed_worker_is_reaped_before_publication() {
     let _inherited_fds = commands::sys::test_inherited_fd_lock();
-    let (report, values, _) = run_peer_timed("complete-exit", true, GENEROUS);
+    let (report, values, _) = retry_overrun(
+        OVERRUN_TRIES,
+        || run_peer_timed("complete-exit", true, GENEROUS),
+        |(report, _, _)| outlived_the_wait(&report.lifecycle),
+    );
     assert_eq!(report.reason, EndReason::Complete, "{report:?}");
     assert!(report.reaped && !report.kill_requested, "{report:?}");
     assert_eq!(values.len(), 1);
