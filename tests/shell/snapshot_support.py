@@ -28,6 +28,9 @@ def spawns_helper(words):
 
 
 class SnapshotSession:
+    # How many times `prompt` asks when the answer has the deadline shape.
+    PROMPT_ATTEMPTS = 5
+
     def __init__(self, base, tag="n7", config=None, state=None, runtime=None):
         self.base = pathlib.Path(base).resolve()
         self.base.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -115,8 +118,26 @@ class SnapshotSession:
         return ["prompt", "--ctx", "1", "--record", "B1", "--shell", "bash",
                 "--width", "120", "--pwd", str(self.base), "--log-level=off", *self.words]
 
+    @staticmethod
+    def past_deadline(result):
+        """A prompt past its deadline exits 0 with no record and nothing on
+        stderr (prompt_io::check_deadline); a slow runner may do that. Every
+        other result is judged as it is."""
+        return result.returncode == 0 and result.stderr == b"" and result.stdout == b""
+
     def prompt(self):
-        return self.record(self.run(*self.prompt_args(), timeout=2))
+        # A prompt that a busy runner delays past its 50 ms deadline is asked
+        # again, a few times only: a product that always answers with nothing
+        # still fails here, in `record`, on the last answer.
+        # 이것을 실패시키는 것: 마감 모양을 다시 묻지 않는 것(test_a_prompt_past_its_deadline_is_asked_again),
+        # 다시 묻는 횟수에 상한이 없는 것이나 상한 뒤 빈 결과를 통과시키는 것(test_a_prompt_that_is_always_empty_still_fails),
+        # 마감 모양이 아닌 빈 결과(상태 1, stderr 있음)를 다시 묻는 것(test_only_the_deadline_shape_is_asked_again).
+        for _ in range(self.PROMPT_ATTEMPTS):
+            result = self.run(*self.prompt_args(), timeout=2)
+            if not self.past_deadline(result):
+                break
+            time.sleep(0.02)
+        return self.record(result)
 
     @staticmethod
     def record(result):
@@ -149,7 +170,7 @@ class SnapshotSession:
             # stderr (prompt_io::check_deadline); a slow runner may do that, so
             # wait for the next prompt. Every other result is judged now.
             # 이것을 실패시키는 것: 빈 기록을 재시도하지 않는 것, 상태 0·빈 stderr가 아닌 빈 결과를 재시도하는 것.
-            if result.returncode == 0 and result.stderr == b"" and result.stdout == b"":
+            if self.past_deadline(result):
                 records.append(b"<deadline>")
                 time.sleep(0.02)
                 continue
