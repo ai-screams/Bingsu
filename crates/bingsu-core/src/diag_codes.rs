@@ -459,7 +459,7 @@ pub const CODES: &[CodeInfo] = &[
         TEMPLATE_REPLACES_STYLE,
         "style keys you wrote are not used where a template draws instead",
         "a template takes precedence over style keys, and the built-in `narrow` layout is one that draws under 60 columns",
-        "to use these keys at every width, set `[layout.when.narrow] enabled = false`; or remove the unused keys, or your `style.template`",
+        "if the built-in narrow layout drew instead (under 60 columns), set `[layout.when.narrow] enabled = false` to use these keys at every width; if a template you wrote drew instead, remove it or the unused keys",
     ),
     // Deprecated: every user segment kind is drawn (text, command, env and
     // language), so no declared segment is left to wait for a later version.

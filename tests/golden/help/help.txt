@@ -754,10 +754,10 @@ Why
   A template takes precedence over the style keys. The built-in `narrow` layout is a template: under 60 columns it draws in place of `[style]`, `layout.fill` and `layout.frame`, so those keys have no effect at those widths.
 
 How to fix
-  To use your style under 60 columns too, turn the built-in layout off in your own config file:
+  If the built-in narrow layout drew instead (under 60 columns), turn it off in your own config file to use these keys at every width:
   [layout.when.narrow]
   enabled = false
-  Or remove the unused style keys, or `style.template`.
+  If a template you wrote drew instead (`style.template`, at the top or in a band), remove it or the unused keys.
 
 ----
 

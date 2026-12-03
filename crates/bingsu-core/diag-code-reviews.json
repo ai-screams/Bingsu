@@ -79,8 +79,8 @@
   },
   {
     "before": "8b17d3ec705cb63a00bf53a3be6c704bbda591d5cbfb13d299b116e926470046",
-    "after": "f721fdeb5164470765af0ffbdcfdb7a6f4398c0022a25b067695da33f3124981",
+    "after": "e1f6409584244aba85ea99f165b449c64c593002192ca223d83d4f1db41c1868",
     "kind": "wording",
-    "reason": "N501 keeps its condition (a template draws in place of style keys or layout lines the user wrote), its arguments and its severity; only its words change. The text no longer says the user set a template: the template that wins can be the built-in narrow layout, which draws under 60 columns, and the fix names the way out (`[layout.when.narrow] enabled = false` in the user's own file) beside removing the keys or the user's own `style.template`. The place now points at the style key or line the user wrote when the built-in template wins. No code is reused, renumbered or deprecated."
+    "reason": "N501 keeps its condition (a template draws in place of style keys or layout lines the user wrote), its arguments and its severity; only its words change. The text no longer says the user set a template: the template that wins can be the built-in narrow layout, which draws under 60 columns, and the fix separates the two cases: when the built-in narrow layout drew instead, `[layout.when.narrow] enabled = false` in the user's own file lets the keys draw at every width; when a template the user wrote drew instead (top level or in a band), remove it or the unused keys. The place now points at the style key or line the user wrote when the built-in template wins. No code is reused, renumbered or deprecated."
   }
 ]

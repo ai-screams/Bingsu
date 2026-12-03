@@ -381,7 +381,7 @@ pub const HELP: &[Help] = &[
         c::TEMPLATE_REPLACES_STYLE,
         "Style keys you wrote are not used where a template draws instead: a `style.template` of your own, or the built-in `narrow` layout, which draws under 60 columns.",
         "A template takes precedence over the style keys. The built-in `narrow` layout is a template: under 60 columns it draws in place of `[style]`, `layout.fill` and `layout.frame`, so those keys have no effect at those widths.",
-        "To use your style under 60 columns too, turn the built-in layout off in your own config file:\n[layout.when.narrow]\nenabled = false\nOr remove the unused style keys, or `style.template`.",
+        "If the built-in narrow layout drew instead (under 60 columns), turn it off in your own config file to use these keys at every width:\n[layout.when.narrow]\nenabled = false\nIf a template you wrote drew instead (`style.template`, at the top or in a band), remove it or the unused keys.",
     ),
     h(
         c::CUSTOM_DRAWN_LATER,
