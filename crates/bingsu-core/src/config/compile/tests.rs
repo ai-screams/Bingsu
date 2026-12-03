@@ -96,6 +96,31 @@ fn builtin_source_draws_the_default_theme() {
     }
 }
 
+// `time`은 이름만 받고 값이 없다(0.1.0에는 시각 표시가 없다). 내장 배치는 이를 올리지 않고, 사용자가 적은 이름은 통과한다.
+// 이것을 실패시키는 것: 내장 원본(`BUILTIN_TOML`)이나 기본 테마의 배치에 `time`을 다시 올리는 것(어느 변형에서든 `time` 세그먼트가
+// 나타남), 카탈로그에서 `time`을 빼서 사용자가 적은 이름이 거부되는 것.
+#[test]
+fn the_default_layout_leaves_out_time_but_the_name_is_accepted() {
+    let time = BUILTIN.iter().position(|d| d.id == "time").unwrap();
+    let uses_time = |c: &CompiledConfig| {
+        c.variants.iter().flatten().flat_map(|l| l.nodes()).any(
+            |n| matches!(n, crate::template::compile::Node::Segment { seg, .. } if usize::from(*seg) == time),
+        )
+    };
+    assert!(!uses_time(&compiled("")));
+    let d = DefaultTheme::new(Mode::Dark).unwrap();
+    assert!(
+        !d.theme()
+            .variants
+            .iter()
+            .flatten()
+            .flat_map(|l| l.nodes())
+            .any(|n| matches!(n, crate::template::compile::Node::Segment { seg, .. } if usize::from(*seg) == time))
+    );
+    let c = compiled("[layout.line1]\nright = [\"status\", \"time\"]\n");
+    assert!(uses_time(&c));
+}
+
 // 이것을 실패시키는 것: 사용자 파일의 값(아이콘·폭·한쪽 배열)을 쓰지 않거나, 쓰지 않은 부분까지 내장 값을 버리는 것.
 #[test]
 fn user_keys_change_only_what_they_write() {
@@ -304,14 +329,13 @@ fn variant_is(c: &CompiledConfig, band: Option<usize>, template: &str) {
     assert_eq!(c.variants[band.map_or(0, |b| b + 1)], want, "{template}");
 }
 
-/// Templates the built-in layout (host, dir, git | status, duration, jobs, venv, time; char)
+/// Templates the built-in layout (host, dir, git | status, duration, jobs, venv; char)
 /// gets from a preset and the block-shape keys, written out.
-const TRIANGLE_OUTER_ROUND: &str = "{@head:round}{host:block}{@sep:triangle}{dir:block}{@sep:triangle}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{@sep:triangle}{duration:block}{@sep:triangle}{jobs:block}{@sep:triangle}{venv:block}{@sep:triangle}{time:block}{@tail:round}{@nl}{@head:round}{char:block}{@tail:triangle}";
-const PILL_OUTER_NONE: &str = "{@group}{host:block}{@tail:round}{@end}{@group}{dir:block}{@tail:round}{@end}{@group}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@end}{@group}{@head:round}{duration:block}{@end}{@group}{@head:round}{jobs:block}{@end}{@group}{@head:round}{venv:block}{@end}{@group}{@head:round}{time:block}{@end}{@nl}{char:block}{@tail:round}";
-const PILL_GAP: &str = "{@group}{@head:round}{host:block}{@tail:round} {@end}{@group}{@head:round}{dir:block}{@tail:round} {@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group} {@head:round}{duration:block}{@tail:round}{@end}{@group} {@head:round}{jobs:block}{@tail:round}{@end}{@group} {@head:round}{venv:block}{@tail:round}{@end}{@group} {@head:round}{time:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round}";
-const TRIANGLE_CAPS: &str = "{@group}{host:block}{@tail:triangle}{@end}{@group}{dir:block}{@tail:triangle}{@end}{@group}{git:block}{@tail:triangle}{@end}{@fill:space}{@group}{@head:triangle}{status:block}{@end}{@group}{@head:triangle}{duration:block}{@end}{@group}{@head:triangle}{jobs:block}{@end}{@group}{@head:triangle}{venv:block}{@end}{@group}{@head:triangle}{time:block}{@end}{@nl}{char:block}{@tail:triangle}";
-const LEAN_CAPS: &str =
-    "{host}{dir}{git}{@fill:space}{status}{duration}{jobs}{venv}{time}{@nl}{char}";
+const TRIANGLE_OUTER_ROUND: &str = "{@head:round}{host:block}{@sep:triangle}{dir:block}{@sep:triangle}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{@sep:triangle}{duration:block}{@sep:triangle}{jobs:block}{@sep:triangle}{venv:block}{@tail:round}{@nl}{@head:round}{char:block}{@tail:triangle}";
+const PILL_OUTER_NONE: &str = "{@group}{host:block}{@tail:round}{@end}{@group}{dir:block}{@tail:round}{@end}{@group}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@end}{@group}{@head:round}{duration:block}{@end}{@group}{@head:round}{jobs:block}{@end}{@group}{@head:round}{venv:block}{@end}{@nl}{char:block}{@tail:round}";
+const PILL_GAP: &str = "{@group}{@head:round}{host:block}{@tail:round} {@end}{@group}{@head:round}{dir:block}{@tail:round} {@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group} {@head:round}{duration:block}{@tail:round}{@end}{@group} {@head:round}{jobs:block}{@tail:round}{@end}{@group} {@head:round}{venv:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round}";
+const TRIANGLE_CAPS: &str = "{@group}{host:block}{@tail:triangle}{@end}{@group}{dir:block}{@tail:triangle}{@end}{@group}{git:block}{@tail:triangle}{@end}{@fill:space}{@group}{@head:triangle}{status:block}{@end}{@group}{@head:triangle}{duration:block}{@end}{@group}{@head:triangle}{jobs:block}{@end}{@group}{@head:triangle}{venv:block}{@end}{@nl}{char:block}{@tail:triangle}";
+const LEAN_CAPS: &str = "{host}{dir}{git}{@fill:space}{status}{duration}{jobs}{venv}{@nl}{char}";
 
 // `style.separator` is two engine fields: a shape is a glyph between blocks (Attached), `none`
 // touching blocks and `caps` blocks with ends of their own; a written `none` end and a written

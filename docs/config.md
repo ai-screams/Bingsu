@@ -121,6 +121,9 @@ holds a project of that language. When a version manager's selection can be read
 (pyenv, rustup), the version comes from it; otherwise the interpreter itself runs with fixed arguments. A version
 that cannot be told safely is hidden; `config check --explain` says why.
 
+The name `time` is accepted in a layout and in `[segment.time]`, but it has no value yet: no built-in layout lists it,
+the prompt never fills it, and a layout that names it draws nothing for it. A clock is not part of 0.1.0.
+
 ## Where segments come from
 
 The keys that decide what runs or what is shown (`kind`, the command and language keys, `env`, `match`, `enabled`)
@@ -863,7 +866,7 @@ config checker and the renderer read, so a name it prints is a name the config a
 | `icons` | An icon name and its glyph in the `nerd`, `light`, `unicode` and `ascii` sets |
 
 `bingsu list presets --preview` draws every preset once as the upper line of the default layout, with your current
-folder; the other values (a branch, a duration, the time) are samples. On a terminal it uses color unless `NO_COLOR` is
+folder; the other values (a branch, a duration) are samples. On a terminal it uses color unless `NO_COLOR` is
 set, and `--icons nerd|light|unicode|ascii` picks the icon set (`unicode` by default). The name takes 9 columns and the
 line is drawn for `max(60, W - 9)` cells, where W is the width `bingsu explain` uses without `--width`: `COLUMNS`, else
 the width of the terminal the output goes to, else 80 (71 cells through a pipe). A line leaves the last cell empty, so
@@ -872,14 +875,14 @@ terminal. It starts no command, reads no config and writes nothing.
 
 ```console
 $ bingsu list presets --preview --icons unicode
-lean     ~/projects/api main                                         2.3s 12:34
-triangle  ~/projects/api ▸ main ▸                               ◂ 2.3s ◂ 12:34 
-pill     ◂ ~/projects/api ▸◂ main ▸                           ◂ 2.3s ▸◂ 12:34 ▸
-capsule  ◂ ~/projects/api ▸ main ▸                             ◂ 2.3s ◂ 12:34 ▸
-slant     ~/projects/api ▸ main ▸                               ◂ 2.3s ◂ 12:34 
-diamond  ◂ ~/projects/api ▸◂ main ▸                           ◂ 2.3s ▸◂ 12:34 ▸
-block     ~/projects/api  main                                     2.3s  12:34 
-bracket  [~/projects/api][main]                                   [2.3s][12:34]
+lean     ~/projects/api main                                               2.3s
+triangle  ~/projects/api ▸ main ▸                                       ◂ 2.3s 
+pill     ◂ ~/projects/api ▸◂ main ▸                                    ◂ 2.3s ▸
+capsule  ◂ ~/projects/api ▸ main ▸                                     ◂ 2.3s ▸
+slant     ~/projects/api ▸ main ▸                                       ◂ 2.3s 
+diamond  ◂ ~/projects/api ▸◂ main ▸                                    ◂ 2.3s ▸
+block     ~/projects/api  main                                            2.3s 
+bracket  [~/projects/api][main]                                          [2.3s]
 ```
 
 ### Why a segment is hidden: `bingsu explain`

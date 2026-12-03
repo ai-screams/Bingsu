@@ -249,14 +249,14 @@ your current folder (the other values are samples):
 
 ```console
 $ bingsu list presets --preview --icons unicode
-lean     ~/projects/api main                                         2.3s 12:34
-triangle  ~/projects/api ▸ main ▸                               ◂ 2.3s ◂ 12:34 
-pill     ◂ ~/projects/api ▸◂ main ▸                           ◂ 2.3s ▸◂ 12:34 ▸
-capsule  ◂ ~/projects/api ▸ main ▸                             ◂ 2.3s ◂ 12:34 ▸
-slant     ~/projects/api ▸ main ▸                               ◂ 2.3s ◂ 12:34 
-diamond  ◂ ~/projects/api ▸◂ main ▸                           ◂ 2.3s ▸◂ 12:34 ▸
-block     ~/projects/api  main                                     2.3s  12:34 
-bracket  [~/projects/api][main]                                   [2.3s][12:34]
+lean     ~/projects/api main                                               2.3s
+triangle  ~/projects/api ▸ main ▸                                       ◂ 2.3s 
+pill     ◂ ~/projects/api ▸◂ main ▸                                    ◂ 2.3s ▸
+capsule  ◂ ~/projects/api ▸ main ▸                                     ◂ 2.3s ▸
+slant     ~/projects/api ▸ main ▸                                       ◂ 2.3s 
+diamond  ◂ ~/projects/api ▸◂ main ▸                                    ◂ 2.3s ▸
+block     ~/projects/api  main                                            2.3s 
+bracket  [~/projects/api][main]                                          [2.3s]
 ```
 
 | Preset | Look |
@@ -288,7 +288,7 @@ separators. Turn one off with `enabled = false`, and show the duration from five
 ```toml
 [layout.line1]
 left = ["dir", "git"]
-right = ["status", "duration", "time"]
+right = ["status", "duration"]
 
 [segment.duration]
 min = "5s"

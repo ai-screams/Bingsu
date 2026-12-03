@@ -709,7 +709,7 @@ mod tests {
     const EIGHT: [LineLayout<'static>; 2] = [
         LineLayout {
             left: &["host", "dir", "git"],
-            right: &["status", "duration", "jobs", "venv", "time"],
+            right: &["status", "duration", "jobs", "venv"],
         },
         LineLayout {
             left: &["char"],
@@ -719,13 +719,13 @@ mod tests {
 
     // Templates of approved shapes (the four presets without gaps, and three mixes of
     // outer end, joint and inner end), copied from the setup wizard's captures.
-    const NEW_PILL: &str = "{@group}{@head:round}{host:block}{@tail:round}{@end}{@group}{@head:round}{dir:block}{@tail:round}{@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group}{@head:round}{duration:block}{@tail:round}{@end}{@group}{@head:round}{jobs:block}{@tail:round}{@end}{@group}{@head:round}{venv:block}{@tail:round}{@end}{@group}{@head:round}{time:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round}";
-    const NEW_DIAMOND: &str = "{@group}{@head:triangle}{host:block}{@tail:triangle}{@end}{@group}{@head:triangle}{dir:block}{@tail:triangle}{@end}{@group}{@head:triangle}{git:block}{@tail:triangle}{@end}{@fill:space}{@group}{@head:triangle}{status:block}{@tail:triangle}{@end}{@group}{@head:triangle}{duration:block}{@tail:triangle}{@end}{@group}{@head:triangle}{jobs:block}{@tail:triangle}{@end}{@group}{@head:triangle}{venv:block}{@tail:triangle}{@end}{@group}{@head:triangle}{time:block}{@tail:triangle}{@end}{@nl}{@head:triangle}{char:block}{@tail:triangle}";
-    const NEW_BLOCK: &str = "{host:block}{dir:block}{git:block}{@fill:space}{status:block}{duration:block}{jobs:block}{venv:block}{time:block}{@nl}{char:block}";
-    const NEW_BRACKET: &str = "{@group}[{host}]{@end}{@group}[{dir}]{@end}{@group}[{git}]{@end}{@fill:space}{@group}[{status}]{@end}{@group}[{duration}]{@end}{@group}[{jobs}]{@end}{@group}[{venv}]{@end}{@group}[{time}]{@end}{@nl}{char}";
-    const ROUND_SLANT_TRIANGLE: &str = "{@head:round}{host:block}{@sep:slant}{dir:block}{@sep:slant}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{@sep:slant}{duration:block}{@sep:slant}{jobs:block}{@sep:slant}{venv:block}{@sep:slant}{time:block}{@tail:round}{@nl}{@head:round}{char:block}{@tail:triangle}";
-    const SLANT_ROUND_SLANT: &str = "{@head:slant}{host:block}{@sep:round}{dir:block}{@sep:round}{git:block}{@tail:slant}{@fill:space}{@head:slant}{status:block}{@sep:round}{duration:block}{@sep:round}{jobs:block}{@sep:round}{venv:block}{@sep:round}{time:block}{@tail:slant}{@nl}{@head:slant}{char:block}{@tail:slant}";
-    const FLAT_NONE_TRIANGLE: &str = "{@head:flat}{host:block}{dir:block}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{duration:block}{jobs:block}{venv:block}{time:block}{@tail:flat}{@nl}{@head:flat}{char:block}{@tail:triangle}";
+    const NEW_PILL: &str = "{@group}{@head:round}{host:block}{@tail:round}{@end}{@group}{@head:round}{dir:block}{@tail:round}{@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group}{@head:round}{duration:block}{@tail:round}{@end}{@group}{@head:round}{jobs:block}{@tail:round}{@end}{@group}{@head:round}{venv:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round}";
+    const NEW_DIAMOND: &str = "{@group}{@head:triangle}{host:block}{@tail:triangle}{@end}{@group}{@head:triangle}{dir:block}{@tail:triangle}{@end}{@group}{@head:triangle}{git:block}{@tail:triangle}{@end}{@fill:space}{@group}{@head:triangle}{status:block}{@tail:triangle}{@end}{@group}{@head:triangle}{duration:block}{@tail:triangle}{@end}{@group}{@head:triangle}{jobs:block}{@tail:triangle}{@end}{@group}{@head:triangle}{venv:block}{@tail:triangle}{@end}{@nl}{@head:triangle}{char:block}{@tail:triangle}";
+    const NEW_BLOCK: &str = "{host:block}{dir:block}{git:block}{@fill:space}{status:block}{duration:block}{jobs:block}{venv:block}{@nl}{char:block}";
+    const NEW_BRACKET: &str = "{@group}[{host}]{@end}{@group}[{dir}]{@end}{@group}[{git}]{@end}{@fill:space}{@group}[{status}]{@end}{@group}[{duration}]{@end}{@group}[{jobs}]{@end}{@group}[{venv}]{@end}{@nl}{char}";
+    const ROUND_SLANT_TRIANGLE: &str = "{@head:round}{host:block}{@sep:slant}{dir:block}{@sep:slant}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{@sep:slant}{duration:block}{@sep:slant}{jobs:block}{@sep:slant}{venv:block}{@tail:round}{@nl}{@head:round}{char:block}{@tail:triangle}";
+    const SLANT_ROUND_SLANT: &str = "{@head:slant}{host:block}{@sep:round}{dir:block}{@sep:round}{git:block}{@tail:slant}{@fill:space}{@head:slant}{status:block}{@sep:round}{duration:block}{@sep:round}{jobs:block}{@sep:round}{venv:block}{@tail:slant}{@nl}{@head:slant}{char:block}{@tail:slant}";
+    const FLAT_NONE_TRIANGLE: &str = "{@head:flat}{host:block}{dir:block}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{duration:block}{jobs:block}{venv:block}{@tail:flat}{@nl}{@head:flat}{char:block}{@tail:triangle}";
 
     fn end(s: Shape) -> Option<Cap> {
         Some(Cap::Shape(s))

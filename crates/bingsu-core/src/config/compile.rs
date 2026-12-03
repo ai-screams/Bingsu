@@ -61,7 +61,7 @@ pub const BUILTIN_TOML: &str = r#"icons = "unicode"
 preset = "triangle"
 [layout.line1]
 left = ["host", "dir", "git"]
-right = ["status", "duration", "jobs", "venv", "time"]
+right = ["status", "duration", "jobs", "venv"]
 [layout.line2]
 left = ["char"]
 [layout.when.narrow]
