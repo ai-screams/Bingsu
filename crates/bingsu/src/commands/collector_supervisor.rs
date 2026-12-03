@@ -26,6 +26,10 @@ use std::{
 const READY_NS: u64 = 100_000_000;
 const LIFE_NS: u64 = 1_000_000_000;
 const REQUEST_MS: u32 = 50;
+/// The longest wait, after Complete and the pipe's end, for the worker to
+/// exit before its result is published (`reap_by` can add up to 1 ms on
+/// Linux).
+const REAP_WAIT_NS: u64 = 5_000_000;
 #[cfg(test)]
 pub(crate) static POLL_INTERRUPTS: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
@@ -71,6 +75,10 @@ pub(crate) struct Lifecycle {
     pub request_deadline: Option<u64>,
     pub landlock_abi: Option<u32>,
     pub as_baseline: Option<u64>,
+    /// When the supervisor reaped the worker.
+    pub reaped: Option<u64>,
+    /// Just before the publisher was called.
+    pub publish_started: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -352,6 +360,7 @@ impl CollectorJob {
                 {
                     // Serialize cancellation with the publication admission.
                     drop(permission);
+                    report.lifecycle.publish_started = now_ns().ok();
                     report.published = publish.take().unwrap()(completed).is_ok();
                     report.lifecycle.response_renamed =
                         self.publication_clock.as_ref().and_then(|stamp| {
@@ -366,6 +375,9 @@ impl CollectorJob {
                 match self.child.reap() {
                     Ok(true) => {
                         report.reaped = true;
+                        if report.lifecycle.reaped.is_none() {
+                            report.lifecycle.reaped = now_ns().ok();
+                        }
                         break;
                     }
                     Ok(false) => {}
@@ -605,15 +617,27 @@ impl Exchange<'_> {
 
     fn at_eof(&mut self) -> EndReason {
         if self.complete {
-            return if self
+            if self
                 .transcript
                 .accept_bytes(&self.buffer[..self.have])
-                .is_ok()
+                .is_err()
             {
-                EndReason::Complete
-            } else {
-                EndReason::Protocol
-            };
+                return EndReason::Protocol;
+            }
+            // The worker closed its pipe after Complete and is exiting. Reap
+            // it before the result is published, so slow publication I/O
+            // cannot keep it a zombie. The wait is bounded: REAP_WAIT_NS or
+            // what is left of the request, whichever is shorter (on Linux up
+            // to 1 ms more, see `reap_by`). A worker still running then is
+            // reaped after publication, as before.
+            let end = now_ns().map_or(0, |now| {
+                now.saturating_add(reap_wait_ns(now, self.deadline))
+            });
+            if reap_by(&mut self.job.child, end) {
+                self.report.reaped = true;
+                self.report.lifecycle.reaped = now_ns().ok();
+            }
+            return EndReason::Complete;
         }
         // A timeout status cannot excuse malformed/truncated frames
         // or EOF before the complete request. Wait only at a clean
@@ -624,6 +648,7 @@ impl Exchange<'_> {
         loop {
             match self.job.child.reap() {
                 Ok(true) => {
+                    self.report.lifecycle.reaped = now_ns().ok();
                     return if self.job.child.exit_code() == Some(wire::DEADLINE_EXIT_CODE) {
                         EndReason::Deadline
                     } else {
@@ -765,6 +790,50 @@ impl Exchange<'_> {
             POLL_INTERRUPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         ControlFlow::Continue(())
+    }
+}
+
+/// How long to wait at `now_ns` for a worker that sent Complete to exit:
+/// `REAP_WAIT_NS`, never past the request's end `deadline_ns`.
+fn reap_wait_ns(now_ns: u64, deadline_ns: u64) -> u64 {
+    deadline_ns.saturating_sub(now_ns).min(REAP_WAIT_NS)
+}
+
+/// Reaps `child` once it has exited, waiting until `end_ns` at most: Linux
+/// waits on the pidfd, which turns readable at the exit (the poll's
+/// milliseconds round up, as the exchange's do, so it can end up to 1 ms
+/// late), and macOS looks again every 1 ms, as `at_eof` does. Each look is
+/// the nonblocking `reap`.
+fn reap_by(child: &mut OwnedChild, end_ns: u64) -> bool {
+    loop {
+        match child.reap() {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+        let Ok(now) = now_ns() else {
+            return false;
+        };
+        let left = end_ns.saturating_sub(now);
+        if left == 0 {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = child.pidfd() {
+            let mut pidfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ms = left.div_ceil(1_000_000).min(i32::MAX as u64) as i32;
+            // SAFETY: one initialized pollfd naming the owned pidfd and a
+            // bounded nonnegative timeout. An interrupted or failed poll only
+            // brings the next nonblocking look sooner.
+            unsafe { libc::poll(&mut pidfd, 1, ms) };
+            continue;
+        }
+        std::thread::sleep(Duration::from_nanos(left.min(1_000_000)));
     }
 }
 
@@ -1002,6 +1071,18 @@ mod tests {
         assert!(!said_room(-1, &pfd(5, libc::POLLOUT)));
         assert!(!said_room(1, &pfd(-1, libc::POLLOUT)));
         assert!(!said_room(1, &pfd(5, libc::POLLHUP)));
+    }
+
+    // Complete 뒤 작업 프로세스의 종료를 기다리는 시간은 5 ms를 넘지 않고 요청 마감에서 끝난다. 이것을 실패시키는
+    // 것: min을 지우는 것(마감이 1초 남은 입력에서 1초), 빼기를 wrapping으로 두는 것(지난 마감에서 0이 아닌 5 ms,
+    // debug에서는 넘침 panic).
+    #[test]
+    fn the_reap_wait_is_five_ms_at_most_and_ends_with_the_request() {
+        assert_eq!(reap_wait_ns(0, 1_000_000_000), 5_000_000);
+        assert_eq!(reap_wait_ns(10_000_000, 11_000_000), 1_000_000);
+        assert_eq!(reap_wait_ns(11_000_000, 11_000_000), 0);
+        assert_eq!(reap_wait_ns(20, 10), 0);
+        assert_eq!(reap_wait_ns(u64::MAX, 0), 0);
     }
 
     // 이것을 실패시키는 것: 남은 밀리초를 올림하거나 50ms/호출자 예산 상한을 없애는 것.

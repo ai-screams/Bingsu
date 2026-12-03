@@ -290,6 +290,10 @@ int main(int argc, char **argv) {
     if(!strcmp(mode,"complete-open")) { for(;;) pause(); }
     if(!strcmp(mode,"trailing")) put("x",1);
     if(!strcmp(mode,"complete-live")) { close(1); for(;;) pause(); }
+    /* End of file 1 ms before the exit, or 500 ms before it. "complete-exit"
+       (no rule) exits at once after Complete. */
+    if(!strcmp(mode,"complete-exit-late")) { close(1); usleep(1000); return 0; }
+    if(!strcmp(mode,"complete-exit-slow")) { close(1); usleep(500000); return 0; }
     return 0;
 }
 "#;
@@ -740,6 +744,81 @@ fn accepted_complete_without_eof_keeps_deadline_in_report_and_response() {
     assert!(report.reaped && report.kill_requested, "{report:?}");
     assert_eq!(values.len(), 1);
     assert_eq!(values[0].reason, EndReason::Deadline);
+}
+
+/// When the supervisor reaped the worker and when it called the publisher.
+fn reap_and_publish(report: &SupervisionReport) -> (u64, u64) {
+    let lifecycle = &report.lifecycle;
+    match (lifecycle.reaped, lifecycle.publish_started) {
+        (Some(reaped), Some(publish)) => (reaped, publish),
+        _ => panic!("no reap or no publication: {report:?}"),
+    }
+}
+
+// Complete를 보내고 곧 끝난 collector는 결과를 발행하기 전에 거둔다. 발행 입출력이 느려도 그동안 좀비로
+// 남지 않는다. 이것을 실패시키는 것: Complete 뒤의 이른 회수를 지우는 것(발행 뒤의 회수 루프가 거둬 회수가
+// 발행 뒤가 된다).
+#[test]
+fn a_completed_worker_is_reaped_before_publication() {
+    let _inherited_fds = commands::sys::test_inherited_fd_lock();
+    let (report, values, _) = run_peer_timed("complete-exit", true, GENEROUS);
+    assert_eq!(report.reason, EndReason::Complete, "{report:?}");
+    assert!(report.reaped && !report.kill_requested, "{report:?}");
+    assert_eq!(values.len(), 1);
+    let (reaped, publish) = reap_and_publish(&report);
+    assert!(reaped < publish, "{report:?}");
+}
+
+// 파이프를 닫은 뒤(EOF) 1 ms 지나서 끝나는 collector도 발행 전에 거둔다. 커널은 끝나는 프로세스의 fd를 먼저
+// 닫고 그 뒤에 좀비로 만들므로, EOF 직후 한 번만 보면 놓칠 수 있다. 이 시험은 그 틈을 1 ms로 벌린다. 이것을
+// 실패시키는 것: 이른 회수를 nonblocking 한 번으로 줄이는 것(EOF 때 아직 살아 있어 발행 뒤에 거둔다). 바쁜
+// runner에서 1 ms 잠이 5 ms 상한을 넘기면 회수가 발행 뒤가 되므로, 그 경우만 다시 돌린다.
+#[test]
+fn a_worker_that_exits_just_after_its_eof_is_reaped_before_publication() {
+    let _inherited_fds = commands::sys::test_inherited_fd_lock();
+    let (report, values, _) = retry_overrun(
+        OVERRUN_TRIES,
+        || run_peer_timed("complete-exit-late", true, GENEROUS),
+        |(report, _, _)| {
+            report.lifecycle.reaped.is_some()
+                && report.lifecycle.publish_started.is_some()
+                && report.lifecycle.reaped > report.lifecycle.publish_started
+        },
+    );
+    assert_eq!(report.reason, EndReason::Complete, "{report:?}");
+    assert!(report.reaped && !report.kill_requested, "{report:?}");
+    assert_eq!(values.len(), 1);
+    let (reaped, publish) = reap_and_publish(&report);
+    assert!(reaped < publish, "{report:?}");
+}
+
+// EOF 뒤 500 ms 동안 끝나지 않는 collector를 기다리느라 발행이 늦어지지 않는다. 기다림은 5 ms까지이고, 그 뒤
+// 회수는 발행 뒤의 루프가 한다. 이것을 실패시키는 것: 상한 없이 종료를 기다리는 것(발행이 약 500 ms 늦어짐).
+// 50 ms는 5 ms 상한에 runner 잡음 여유를 더한 값이고, 그것을 넘긴 경우만 다시 돌린다.
+#[test]
+fn publication_waits_for_the_worker_at_most_the_reap_bound() {
+    let _inherited_fds = commands::sys::test_inherited_fd_lock();
+    let late = |report: &SupervisionReport| match (
+        report.lifecycle.completed,
+        report.lifecycle.publish_started,
+    ) {
+        (Some(completed), Some(publish)) => publish.saturating_sub(completed) >= 50_000_000,
+        _ => false,
+    };
+    let (report, values, _) = retry_overrun(
+        OVERRUN_TRIES,
+        || run_peer_timed("complete-exit-slow", true, GENEROUS),
+        |(report, _, _)| late(report),
+    );
+    assert_eq!(report.reason, EndReason::Complete, "{report:?}");
+    assert!(report.reaped && !report.kill_requested, "{report:?}");
+    assert_eq!(values.len(), 1);
+    assert!(
+        report.lifecycle.completed.is_some() && !late(&report),
+        "{report:?}"
+    );
+    let (reaped, publish) = reap_and_publish(&report);
+    assert!(reaped > publish, "{report:?}");
 }
 
 // 이것을 실패시키는 것: 바이트마다 Ready 절대 마감을 재시작하는 것.
