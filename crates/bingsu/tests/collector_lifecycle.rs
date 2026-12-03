@@ -290,6 +290,10 @@ int main(int argc, char **argv) {
     if(!strcmp(mode,"complete-open")) { for(;;) pause(); }
     if(!strcmp(mode,"trailing")) put("x",1);
     if(!strcmp(mode,"complete-live")) { close(1); for(;;) pause(); }
+    /* End of file 1 ms before the exit, or 500 ms before it. "complete-exit"
+       (no rule) exits at once after Complete. */
+    if(!strcmp(mode,"complete-exit-late")) { close(1); usleep(1000); return 0; }
+    if(!strcmp(mode,"complete-exit-slow")) { close(1); usleep(500000); return 0; }
     return 0;
 }
 "#;
@@ -740,6 +744,131 @@ fn accepted_complete_without_eof_keeps_deadline_in_report_and_response() {
     assert!(report.reaped && report.kill_requested, "{report:?}");
     assert_eq!(values.len(), 1);
     assert_eq!(values[0].reason, EndReason::Deadline);
+}
+
+/// When the supervisor reaped the worker and when it called the publisher.
+fn reap_and_publish(report: &SupervisionReport) -> (u64, u64) {
+    let lifecycle = &report.lifecycle;
+    match (lifecycle.reaped, lifecycle.publish_started) {
+        (Some(reaped), Some(publish)) => (reaped, publish),
+        _ => panic!("no reap or no publication: {report:?}"),
+    }
+}
+
+/// The worker outlived the whole early wait: reaped after publication, and
+/// publication at least `REAP_WAIT_NS` after Complete. A busy runner can
+/// delay even an immediate exit that long; a supervisor that does not wait
+/// publishes sooner.
+fn outlived_the_wait(lifecycle: &commands::collector_supervisor::Lifecycle) -> bool {
+    match (
+        lifecycle.completed,
+        lifecycle.publish_started,
+        lifecycle.reaped,
+    ) {
+        (Some(completed), Some(publish), Some(reaped)) => {
+            reaped > publish && publish.saturating_sub(completed) >= REAP_WAIT_NS
+        }
+        _ => false,
+    }
+}
+
+// 다시 돌리는 것은 작업 프로세스가 이른 대기의 상한을 다 넘긴 경우뿐이다. 이것을 실패시키는 것: 상한 조건을 빼서
+// 발행 뒤 회수를 모두 다시 돌리는 것(기다리지 않은 회차까지 다시 돈다), 발행 전 회수를 다시 돌리는 것.
+#[test]
+fn only_a_worker_that_outlived_the_wait_runs_again() {
+    let lifecycle = |completed, publish, reaped| commands::collector_supervisor::Lifecycle {
+        completed: Some(completed),
+        publish_started: Some(publish),
+        reaped: Some(reaped),
+        ..Default::default()
+    };
+    assert!(outlived_the_wait(&lifecycle(0, 5_000_000, 5_000_001)));
+    assert!(!outlived_the_wait(&lifecycle(0, 4_999_999, 5_000_000)));
+    assert!(!outlived_the_wait(&lifecycle(0, 6_000_000, 1_000_000)));
+    assert!(!outlived_the_wait(
+        &commands::collector_supervisor::Lifecycle::default()
+    ));
+}
+
+// Complete를 보내고 곧 끝난 collector는 결과를 발행하기 전에 거둔다. 발행 입출력이 느려도 그동안 좀비로 남지
+// 않는다. 바쁜 runner에서는 곧 끝나는 것도 5 ms를 넘길 수 있어, 상한을 다 넘긴 경우만 세 번까지 다시 돌리고
+// 마지막에는 발행 전 회수를 그대로 단언한다. 이것을 실패시키는 것: Complete 뒤의 이른 회수를 지우는 것(EOF 직후에
+// 발행하고 회수는 그 뒤라 다시 돌지 않고 실패), 기다리기만 하고 거두지 않는 것(매번 상한을 다 써 세 번 다시 돌고
+// 마지막 단언에서 실패).
+#[test]
+fn a_completed_worker_is_reaped_before_publication() {
+    let _inherited_fds = commands::sys::test_inherited_fd_lock();
+    let (report, values, _) = retry_overrun(
+        OVERRUN_TRIES,
+        || run_peer_timed("complete-exit", true, GENEROUS),
+        |(report, _, _)| outlived_the_wait(&report.lifecycle),
+    );
+    assert_eq!(report.reason, EndReason::Complete, "{report:?}");
+    assert!(report.reaped && !report.kill_requested, "{report:?}");
+    assert_eq!(values.len(), 1);
+    let (reaped, publish) = reap_and_publish(&report);
+    assert!(reaped < publish, "{report:?}");
+}
+
+/// The early wait's bound, `REAP_WAIT_NS` in collector_supervisor.rs.
+const REAP_WAIT_NS: u64 = 5_000_000;
+
+// 파이프를 닫은 뒤(EOF) 1 ms 지나서 끝나는 collector를 감독은 기다린다. 커널은 끝나는 프로세스의 fd를 먼저 닫고 그
+// 뒤에 좀비로 만들므로, EOF 직후 한 번만 보면 놓친다. 이 시험은 그 틈을 1 ms로 벌린다. 5 ms 안에 끝나면 발행 전에
+// 거두고, 바쁜 runner에서 peer의 잠과 종료가 그보다 늦으면 감독은 상한을 다 기다린 뒤 발행한다(회수는 발행 뒤
+// 루프). 어느 쪽이든 회수가 발행 전이거나 발행이 Complete에서 5 ms 이상 뒤다. 이것은 제품 코드에서 늘 참이고,
+// macOS의 1 ms 잠과 종료가 부하 아래에서 5 ms를 넘는 것(CI macos-latest에서 세 번 연속)에 흔들리지 않는다.
+// 이것을 실패시키는 것: 이른 회수를 nonblocking 한 번으로 줄이는 것, 이른 회수를 지우는 것(둘 다 EOF 직후에
+// 발행하고 회수는 그 뒤가 된다). 감독 스레드가 EOF와 발행 사이에 5 ms 넘게 밀리면 그 변이도 통과할 수 있고, 반복
+// 로직은 reap_with 주입 시험이 결정적으로 고정한다.
+#[test]
+fn a_worker_that_exits_just_after_its_eof_is_waited_for() {
+    let _inherited_fds = commands::sys::test_inherited_fd_lock();
+    let (report, values, _) = run_peer_timed("complete-exit-late", true, GENEROUS);
+    assert_eq!(report.reason, EndReason::Complete, "{report:?}");
+    assert!(report.reaped && !report.kill_requested, "{report:?}");
+    assert_eq!(values.len(), 1);
+    let (reaped, publish) = reap_and_publish(&report);
+    let completed = report.lifecycle.completed.expect("Complete was decoded");
+    let waited = publish.saturating_sub(completed);
+    eprintln!(
+        "early reap: {} ({waited} ns from Complete to publication)",
+        if reaped < publish {
+            "before publication"
+        } else {
+            "after publication"
+        }
+    );
+    assert!(reaped < publish || waited >= REAP_WAIT_NS, "{report:?}");
+}
+
+// EOF 뒤 500 ms 동안 끝나지 않는 collector를 기다리느라 발행이 늦어지지 않는다. 기다림은 5 ms까지이고, 그 뒤
+// 회수는 발행 뒤의 루프가 한다. 이것을 실패시키는 것: 상한 없이 종료를 기다리는 것(발행이 약 500 ms 늦어짐).
+// 50 ms는 5 ms 상한에 runner 잡음 여유를 더한 값이고, 그것을 넘긴 경우만 다시 돌린다.
+#[test]
+fn publication_waits_for_the_worker_at_most_the_reap_bound() {
+    let _inherited_fds = commands::sys::test_inherited_fd_lock();
+    let late = |report: &SupervisionReport| match (
+        report.lifecycle.completed,
+        report.lifecycle.publish_started,
+    ) {
+        (Some(completed), Some(publish)) => publish.saturating_sub(completed) >= 50_000_000,
+        _ => false,
+    };
+    let (report, values, _) = retry_overrun(
+        OVERRUN_TRIES,
+        || run_peer_timed("complete-exit-slow", true, GENEROUS),
+        |(report, _, _)| late(report),
+    );
+    assert_eq!(report.reason, EndReason::Complete, "{report:?}");
+    assert!(report.reaped && !report.kill_requested, "{report:?}");
+    assert_eq!(values.len(), 1);
+    assert!(
+        report.lifecycle.completed.is_some() && !late(&report),
+        "{report:?}"
+    );
+    let (reaped, publish) = reap_and_publish(&report);
+    assert!(reaped > publish, "{report:?}");
 }
 
 // 이것을 실패시키는 것: 바이트마다 Ready 절대 마감을 재시작하는 것.

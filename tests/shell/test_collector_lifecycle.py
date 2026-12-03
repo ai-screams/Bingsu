@@ -1,5 +1,6 @@
 """Product lifecycle evidence; builds belong to the native test jobs."""
 import contextlib
+import errno
 import json
 from contextlib import nullcontext
 from pathlib import Path
@@ -357,13 +358,15 @@ def lingering_zombies(grace=0.25):
     """Zombies with a role parent that are still there after `grace` seconds.
 
     A collector that just exited stays a zombie until its helper's
-    collect-supervisor thread reaps it, at the end of a sequence: the
-    response pipe's end of file ends the exchange, the transcript is
-    finished, a result waits for the helper's main thread to confirm its
-    confinement (limits and filter), the result is published, and only then
-    the reap loop polls every 1 ms (collector_supervisor.rs `run`). The grace
-    covers that sequence and the threads' scheduling; only a zombie that
-    outlives it was left unreaped."""
+    collect-supervisor thread reaps it. After Complete and the response
+    pipe's end of file the thread waits up to 5 ms for the exit and reaps
+    it before the result is published (collector_supervisor.rs `at_eof`).
+    A collector still running then, or one killed at its deadline, is
+    reaped by the loop that polls every 1 ms after the transcript is
+    finished, the helper's main thread confirms its confinement (limits and
+    filter) and the result is published (`run`). The grace covers that
+    sequence and the threads' scheduling; only a zombie that outlives it
+    was left unreaped."""
     seen = set(zombie_children(ROLES))
     end = time.monotonic() + grace
     while seen and time.monotonic() < end:
@@ -414,6 +417,106 @@ def zombie_report(pids):
                      "parent_argv": read(f"/proc/{parent}/cmdline").split("\0")[:2],
                      "parent_wchan": read(f"/proc/{parent}/wchan"), "parent_threads": threads(parent)})
     return rows
+
+
+def proc_status(pid):
+    """The fields of /proc/<pid>/status, or None when the process is gone (ENOENT, or ESRCH
+    when it went during the read). Any other read error is raised, never taken for gone."""
+    try:
+        text = Path(f"/proc/{pid}/status").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return dict(line.split(":", 1) for line in text.splitlines() if ":" in line)
+
+
+# 사라진 프로세스(ENOENT, ESRCH)만 None이고 다른 읽기 오류는 그대로 올라간다. 이것을 실패시키는 것: 모든 OSError를
+# 사라짐으로 보는 것(EACCES가 None이 되어 늦은 회수로 잘못 분류된다).
+def test_proc_status_tells_a_gone_process_from_a_read_error(monkeypatch):
+    for error in (FileNotFoundError(errno.ENOENT, "gone"), ProcessLookupError(errno.ESRCH, "gone")):
+        monkeypatch.setattr(Path, "read_text", lambda self, e=error: (_ for _ in ()).throw(e))
+        assert proc_status(1) is None
+    monkeypatch.setattr(Path, "read_text",
+                        lambda self: (_ for _ in ()).throw(PermissionError(errno.EACCES, "denied")))
+    with pytest.raises(PermissionError):
+        proc_status(1)
+    monkeypatch.setattr(Path, "read_text", lambda self: "Name:\tbingsu-collect\nState:\tZ (zombie)\nPPid:\t7\n")
+    assert proc_status(1) == {"Name": "\tbingsu-collect", "State": "\tZ (zombie)", "PPid": "\t7"}
+
+
+def follow_zombies(pids, limit, read=proc_status, now=time.monotonic, sleep=time.sleep,
+                   me=None, reap=lambda pid: os.waitpid(pid, os.WNOHANG)):
+    """After a failed census, what became of each lingering zombie within `limit` seconds, and
+    when (seconds after this call). This process is the subreaper, so a zombie it did not reap
+    leaves only one way: its parent reaped it ("late reap"). If its parent ends first, it comes
+    here as this process's child ("never reaped", reaped here at once). Neither by `limit`:
+    "still a zombie". A read of its status that fails other than by its going is reported as
+    "read error: <errno>", never taken for a reap. The census's verdict stays; this only says
+    which kind of failure it was."""
+    me = os.getpid() if me is None else me
+    start = now()
+    left, verdicts = list(pids), {}
+    while left:
+        elapsed = round(now() - start, 3)
+        for pid in list(left):
+            try:
+                fields = read(pid)
+            except OSError as error:
+                verdicts[pid] = (f"read error: {errno.errorcode.get(error.errno, error.errno)}", elapsed)
+                left.remove(pid)
+                continue
+            if fields is None or fields.get("State", "").split()[:1] != ["Z"]:
+                verdicts[pid] = ("late reap", elapsed)
+            elif fields.get("PPid", "").strip() == str(me):
+                with contextlib.suppress(ChildProcessError):
+                    reap(pid)
+                verdicts[pid] = ("never reaped", elapsed)
+            else:
+                continue
+            left.remove(pid)
+        if not left or elapsed >= limit:
+            break
+        sleep(0.005)
+    for pid in left:
+        verdicts[pid] = ("still a zombie", round(now() - start, 3))
+    return verdicts
+
+
+# 실패한 census 뒤의 분류. 이것을 실패시키는 것: 부모가 거둔 것과 subreaper로 온 것을 바꿔 적는 것, 이 프로세스로 온
+# 좀비를 거두지 않거나 "still a zombie"로 두는 것, limit을 지나서도 기다리는 것, 사라짐 아닌 읽기 오류를 늦은
+# 회수로 적거나 올려 보내는 것.
+def test_follow_zombies_names_a_late_reap_and_a_zombie_its_parent_left():
+    me, helper = 100, 200
+    denied = PermissionError(errno.EACCES, "denied")
+    timeline = {
+        # pid 1: the helper reaps it at the third look; pid 2: the helper ends and it comes here;
+        # pid 4: its status cannot be read at the second look.
+        1: [{"State": "Z (zombie)", "PPid": f"{helper}"}] * 2 + [None],
+        2: [{"State": "Z (zombie)", "PPid": f"{helper}"}] + [{"State": "Z (zombie)", "PPid": f"{me}"}],
+        3: [{"State": "Z (zombie)", "PPid": f"{helper}"}],
+        4: [{"State": "Z (zombie)", "PPid": f"{helper}"}, denied],
+    }
+    looks = {pid: 0 for pid in timeline}
+    clock = [0.0]
+
+    def read(pid):
+        rows = timeline[pid]
+        looks[pid] += 1
+        row = rows[min(looks[pid], len(rows)) - 1]
+        if isinstance(row, OSError):
+            raise row
+        return row
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    reaped = []
+    verdicts = follow_zombies([1, 2, 3, 4], 0.02, read=read, now=lambda: clock[0], sleep=sleep, me=me,
+                              reap=reaped.append)
+    assert {pid: kind for pid, (kind, _) in verdicts.items()} == {
+        1: "late reap", 2: "never reaped", 3: "still a zombie", 4: "read error: EACCES"}
+    assert reaped == [2]
+    assert verdicts[1][1] == 0.01 and verdicts[2][1] == 0.005 and verdicts[4][1] == 0.005
+    assert 0.02 <= verdicts[3][1] < 0.03
 
 
 @contextlib.contextmanager
@@ -507,13 +610,20 @@ def test_n_prompts_leave_zero_zombies_including_killed_children(tmp_path, capsys
                     # A stalled collector cannot leave the stopped mount on its own: gone means killed.
                     killed_collectors |= seen - set(collectors)
                     live_samples += bool(role_processes({"helper"}))
+                    verdicts = {}
                     if left := lingering_zombies():
                         # Read at once, while the parent still holds the zombie, and printed whole: an
                         # assertion message is cut short in the job log.
                         report = zombie_report(left)
                         with capsys.disabled():
                             print("\nlingering zombies:\n" + json.dumps(report, indent=1))
-                    assert not left, ("zombies left under a role process", index, left)
+                        # Then, up to one helper lifetime and a second, what became of each: reaped late
+                        # by its helper, or left to the subreaper. The grace verdict below is unchanged.
+                        verdicts = follow_zombies(left, helper_lifetime_s() + 1)
+                        with capsys.disabled():
+                            print("what became of them (kind, seconds after the census): "
+                                  + json.dumps(verdicts))
+                    assert not left, ("zombies left under a role process", index, left, verdicts)
                     # 이것을 실패시키는 것: 죽인 collector만 회수하지 않고 회수했다고 보고하는 것(도우미가 끝나며 좀비가 여기로 온다).
                     assert not (orphaned := reap_orphans()), ("collectors their helper exited without reaping", index, orphaned)
                 poll(lambda: not role_processes(ROLES), helper_lifetime_s() + 1, "role processes outlived the lifetime")
