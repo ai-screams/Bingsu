@@ -78,11 +78,24 @@ pub enum ReadScope {
     AllStages(Guarantee),
 }
 
+/// What the worker's startup learned about Landlock, carried into the round.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadLayer {
+    /// Landlock answered at startup: the round must install the read layer.
+    Required,
+    /// Startup's VERSION query answered ENOSYS or EOPNOTSUPP
+    /// (`LandlockState::Absent`): there is no read layer to install.
+    KernelAbsent,
+}
+
 /// Thread-local authority. B3 may upgrade only after restrict_reads succeeds.
 /// A public Resolver value by itself never grants permission to read content.
 pub struct Access {
     backend: Resolver,
     guarantee: Option<Guarantee>,
+    #[cfg(target_os = "linux")]
+    read_layer: ReadLayer,
     #[cfg(target_os = "macos")]
     darwin: macos::DarwinCaps,
     _thread: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -93,6 +106,8 @@ impl Access {
         Self {
             backend: Resolver::Stepwise,
             guarantee: None,
+            #[cfg(target_os = "linux")]
+            read_layer: ReadLayer::Required,
             #[cfg(target_os = "macos")]
             darwin: macos::DarwinCaps::default(),
             _thread: std::marker::PhantomData,
@@ -121,6 +136,19 @@ impl Access {
         meter.check()?;
         // Never let the process-wide probe first run after read confinement.
         resolver(meter)?;
+        if self.read_layer == ReadLayer::KernelAbsent {
+            // No layer to install, so no guarantee: content stays refused and
+            // the round keeps stage A and the path facts (spec: content only
+            // under the read layer). A guarantee here contradicts startup's
+            // answer; refuse instead of reading without the layer. Fails
+            // without them: a_kernel_without_landlock_keeps_stage_a_and_path_facts
+            // (the branch) and a_guarantee_without_landlock_fails_the_round.
+            if self.guarantee.is_some() {
+                return Err(ReadError::Denied);
+            }
+            meter.event("read_layer_absent");
+            return Ok(());
+        }
         let fds: Vec<_> = roots.iter().map(|root| root.read_rule_fd()).collect();
         let proof = crate::landlock::restrict_reads(&fds)
             .map_err(|error| ReadError::errno(error.raw_os_error().unwrap_or(libc::EACCES)))?;
@@ -139,6 +167,16 @@ impl Access {
 
     fn full(&self) -> Result<(), ReadError> {
         self.guarantee.ok_or(ReadError::StageAOnly).map(|_| ())
+    }
+
+    /// The worker's startup found no Landlock (`LandlockState::Absent`: the
+    /// VERSION query answered ENOSYS or EOPNOTSUPP). `restrict_to` then
+    /// installs nothing and grants nothing. Any other startup answer keeps the
+    /// default, under which a failed read layer fails the round.
+    #[cfg(target_os = "linux")]
+    pub fn kernel_without_landlock(mut self) -> Self {
+        self.read_layer = ReadLayer::KernelAbsent;
+        self
     }
 
     /// B3 hook; only landlock's successful read-layer installer can mint proof.

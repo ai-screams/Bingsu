@@ -376,6 +376,8 @@ jobs:
           set -o pipefail
           cargo test --locked -j 2 -p bingsu-collect --test filter -- --nocapture --test-threads=2 | tee "$RUNNER_TEMP/filter-native.txt"
           grep -F 'test landlock::tests::landlock_abi_and_failure_matrix ... ok' "$RUNNER_TEMP/startup-native.txt"
+          grep -F 'test landlock_answer_decides_stage_a_or_no_start ... ok' "$RUNNER_TEMP/startup-native.txt"
+          grep -F 'test read_layer_failure_after_landlock_startup_fails_the_round ... ok' "$RUNNER_TEMP/startup-native.txt"
           grep -F 'test runtime::x14_threads_and_status_survive_fork_is_refused ... ok' "$RUNNER_TEMP/filter-native.txt"
           grep -F 'test runtime::x16_all_mutations_are_denied_with_fsize_zero ... ok' "$RUNNER_TEMP/filter-native.txt"
       - if: runner.os == 'Linux'
@@ -433,6 +435,8 @@ jobs:
           grep -F 'test runtime::x14_threads_and_status_survive_fork_is_refused ... ok' "$RUNNER_TEMP/filter-musl.txt"
           grep -F 'test runtime::x16_all_mutations_are_denied_with_fsize_zero ... ok' "$RUNNER_TEMP/filter-musl.txt"
           grep -F 'test worker_limits_fail_without_blocking_front ... ok' "$RUNNER_TEMP/filter-musl.txt"
+          grep -F 'test landlock_answer_decides_stage_a_or_no_start ... ok' "$RUNNER_TEMP/filter-musl.txt"
+          grep -F 'test read_layer_failure_after_landlock_startup_fails_the_round ... ok' "$RUNNER_TEMP/filter-musl.txt"
       # 이것을 실패시키는 것: fuzz entry와 같은 seed의 고정 판정·oracle을 PR에서 건너뛰는 것,
       # `--skip ::`를 지워 제품 unit test를 이 바이너리에서 다시 실행하는 것(running 6 tests가 깨진다).
       - name: F2 fixed fuzz seed regression corpus
