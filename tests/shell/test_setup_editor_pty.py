@@ -364,18 +364,20 @@ def screen_of(child, rows=24, cols=80):
     return screen.display
 
 
-# 이것을 실패시키는 것: 키마다 미리보기를 다시 만들지 않는 것(프리셋을 바꿔도 미리보기 줄이 그대로).
+# 이것을 실패시키는 것: 키마다 미리보기를 다시 만들지 않는 것(프리셋을 바꿔도 미리보기 줄이 그대로, 10초 뒤 시간 초과).
+# 여는 그림이 도는 중이라 화면 전체가 아니라 미리보기 줄을 기다린다: 그림의 프레임만 와도 화면은 달라져서,
+# `d != before`는 `s`의 프레임이 오기 전에 끝난다.
 def test_the_preview_follows_each_key(home):
     child = spawn(home)
     opened(child)
     before = screen_of(child)
+    row = next(i for i, line in enumerate(before) if line.startswith(" preview"))
     child.send("s")
-    after = until(child, lambda d: d != before)
+    after = until(child, lambda d: d[row + 1] != before[row + 1])
     child.send("u")
     until(child, has("undone"))
     child.send("q")
     finish(child)
-    row = next(i for i, line in enumerate(before) if line.startswith(" preview"))
     assert before[row + 1] != after[row + 1], (before[row + 1], after[row + 1])
     # The folder as the shell shows it, and this machine's name.
     assert home.name in before[row + 1], before[row + 1]
