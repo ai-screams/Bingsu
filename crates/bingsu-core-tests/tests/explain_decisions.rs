@@ -129,3 +129,22 @@ fn explain_decides_what_the_prompt_draws() {
         assert_eq!(log.band.is_some(), inside, "width {w}");
     }
 }
+
+// `explain`은 설정에 적힌 `time`을 값 없음으로 숨겼다고 알린다(프롬프트가 그리지 않는 것과 같은 판단).
+// 이것을 실패시키는 것: 프롬프트의 값 수집이 `time` 값을 채우는 것(숨김 기록이 사라짐), 숨김 이유를 `NoValue`가 아닌 것으로 적는 것.
+#[test]
+fn explain_says_a_configured_time_has_no_value() {
+    let c = fixture::compile("[layout.line1]\nright = [\"duration\", \"time\"]\n");
+    let time = bingsu_core::field::BUILTIN
+        .iter()
+        .position(|d| d.id == "time")
+        .unwrap();
+    let (log, record) = decide(&c, &envelope_at(120), Mode::Dark);
+    assert!(
+        log.hidden
+            .iter()
+            .any(|(_, s, r)| *s == time && matches!(r, HideReason::NoValue)),
+        "{log:?}"
+    );
+    assert!(!String::from_utf8_lossy(&record).contains("12:34"));
+}

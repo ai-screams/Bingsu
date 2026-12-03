@@ -631,3 +631,27 @@ fn machine_values_follow_the_envelope_rules() {
     long.resize(layout::PATH_BYTES_MAX + 1, b'a');
     assert!(upper(&long, Some(HOST)).starts_with("ice-box main"));
 }
+
+// 설정이 `time`을 적어도 값이 없으므로 아무것도 그려지지 않는다(0.1.0에는 시각 표시가 없다): 미리보기와 프롬프트가
+// 같은 줄을 내고, 어느 쪽에도 시각 값(`12:34`)이 없으며, `duration`은 그려진다.
+// 이것을 실패시키는 것: 미리보기 표본(`sample_values`)에 `time` 값을 넣는 것(미리보기만 값을 그려 프롬프트와 갈라짐),
+// 프롬프트의 값 수집(`shell_values::collect`)이 `time` 값을 채우는 것(두 쪽 모두 값이 나타남).
+#[test]
+fn a_configured_time_draws_nothing_in_the_preview_and_the_prompt() {
+    let c = compile("icons = \"ascii\"\n[layout.line1]\nright = [\"duration\", \"time\"]\n");
+    same_as_the_prompt(&c, "time");
+    for w in [80, 120] {
+        let (l, got) = preview_fields(&c, Mode::Dark, c.icons, w, ColorDepth::Ansi256, FOLDERS[0]);
+        let shown: String = l
+            .iter()
+            .map(|x| format!("{}{}", x.left.text(), x.right.text()))
+            .collect();
+        assert!(
+            shown.contains("2.1s") && !shown.contains("12:34"),
+            "{w}: {shown:?}"
+        );
+        let has = |b: &[u8], n: &[u8]| b.windows(n.len()).any(|x| x == n);
+        let bytes = [got.upper, got.left, got.right].concat();
+        assert!(has(&bytes, b"2.1s") && !has(&bytes, b"12:34"), "{w}");
+    }
+}
