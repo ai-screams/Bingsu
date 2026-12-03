@@ -57,6 +57,8 @@ SEC-FSIZE	FSIZE soft/hard zero refuses file growth	Linux	crates/bingsu-collect/t
 SEC-WRITE	All file mutations are refused by the collector filter	Linux	crates/bingsu-collect/tests/filter/runtime.rs::x16_all_mutations_are_denied_with_fsize_zero	M3b
 SEC-FORK	Threads and status survive while process creation is refused	Linux	crates/bingsu-collect/tests/filter/runtime.rs::x14_threads_and_status_survive_fork_is_refused	M3b
 SEC-LANDLOCK	Landlock ABI permissions and absent/install failures are distinguished	Linux	crates/bingsu-collect/src/landlock.rs::landlock_abi_and_failure_matrix	M3b
+SEC-LANDLOCK-ABSENT	Without Landlock (startup query ENOSYS or EOPNOTSUPP) the shipped collector completes with stage A only; EPERM stops it before Ready	Linux	crates/bingsu-collect/tests/startup.rs::landlock_answer_decides_stage_a_or_no_start	M7; native Linux evidence required
+SEC-LANDLOCK-LATE	A read-layer failure after Landlock answered at startup fails the round whatever its errno	Linux	crates/bingsu-collect/tests/startup.rs::read_layer_failure_after_landlock_startup_fails_the_round	M7; native Linux evidence required
 SEC-PIDFD	Early exit never signals a recycled PID	Unix	crates/bingsu/tests/collector_lifecycle.rs::early_exit_never_signals_recycled_pid	M3b
 SEC-NOWAIT	Current prompt never waits for a new completion	Unix	crates/bingsu/src/prompt_read.rs::new_completion_never_blocks_the_current_prompt	M3b
 SEC-STORE-CLOCK	Lock interval includes the captured store close even without publication	Unix	crates/bingsu/tests/collection_store.rs::lock_clock_includes_store_close_without_publication	M3b

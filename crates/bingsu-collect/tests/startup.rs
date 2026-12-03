@@ -683,3 +683,373 @@ fn writable_lock_is_rejected_on_linux() {
     let out = command.arg("__collect-v1").output().unwrap();
     assert!(!out.status.success() && out.stdout.is_empty());
 }
+
+/// A filter stacked on top of whatever runs: the Landlock ruleset call (444 on
+/// x86_64 and aarch64) answers `errno`, every other call runs. It stands in for
+/// a kernel without Landlock (38 ENOSYS, 95 EOPNOTSUPP) or one that refuses it (1).
+#[cfg(target_os = "linux")]
+fn ruleset_answers(errno: u32) -> [libc::sock_filter; 4] {
+    let op = |code, jt, jf, k| libc::sock_filter { code, jt, jf, k };
+    [
+        op(0x20, 0, 0, 0), // A = seccomp_data.nr
+        op(0x15, 0, 1, libc::SYS_landlock_create_ruleset as u32),
+        op(0x06, 0, 0, libc::SECCOMP_RET_ERRNO | errno),
+        op(0x06, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ]
+}
+
+/// Stacks `program` on the calling thread (flags 0, as the collector's own
+/// filters). Allocation-free, so it also runs between fork and exec.
+#[cfg(target_os = "linux")]
+fn stack(program: &[libc::sock_filter]) -> std::io::Result<()> {
+    let fprog = libc::sock_fprog {
+        len: program.len() as u16,
+        filter: program.as_ptr().cast_mut(),
+    };
+    // SAFETY: the kernel copies the live program; SECCOMP_SET_MODE_FILTER.
+    if unsafe { libc::syscall(libc::SYS_seccomp, 1, 0, &fprog) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A repository the stages after A could read: HEAD names a branch with a
+/// loose ref, and the config is plain.
+#[cfg(target_os = "linux")]
+fn landlock_repository(tag: &str) -> PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("collector-landlock-{tag}-{}", std::process::id()));
+    for (name, bytes) in [
+        (".git/HEAD", &b"ref: refs/heads/main\n"[..]),
+        (
+            ".git/refs/heads/main",
+            b"0123456789abcdef0123456789abcdef01234567",
+        ),
+        (".git/config", b"[core]\nrepositoryformatversion=0\n"),
+    ] {
+        let file = path.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+    }
+    fs::canonicalize(path).unwrap()
+}
+
+/// A git-only request for `repo`, as the helper sends it to the shipped worker.
+#[cfg(target_os = "linux")]
+fn git_request(repo: &std::path::Path) -> bingsu_core::collection::wire::Request {
+    use bingsu_core::{
+        collection::{path_facts::PathQuery, wire},
+        snapshot,
+    };
+    use std::os::unix::ffi::OsStrExt;
+    let cwd = repo.as_os_str().as_bytes().to_vec();
+    wire::Request {
+        languages: Vec::new(),
+        request_id: wire::M3B_REQUEST_ID,
+        binding: wire::Binding {
+            build_id: bingsu_identity::build_id(),
+            snapshot: snapshot::Identity {
+                boot: [1; 16],
+                epoch: [2; 16],
+                generation: 3,
+                source: [4; 4],
+                context: snapshot::context_crc(b"/c", b"/s").unwrap(),
+            },
+            clock_kind: 1,
+            domain: [5; 16],
+            resume: 0,
+            config: b"/c".to_vec(),
+            state: b"/s".to_vec(),
+            path_query: PathQuery::for_path(&cwd, Some(&cwd), false),
+            cwd,
+            mask: 1 << bingsu_core::collection::git::SEGMENT,
+        },
+        budget_ms: 50,
+        environment: vec![],
+        global_excludes_known: true,
+        global_excludes: vec![],
+    }
+}
+
+/// The helper's framing of one request: Begin, offset chunks, End checksum.
+#[cfg(target_os = "linux")]
+fn request_frames(request: &bingsu_core::collection::wire::Request) -> Vec<u8> {
+    use bingsu_core::{collection::wire, snapshot};
+    let body = request.encode_body().unwrap();
+    let mut buffer = [0; wire::FRAME_MAX];
+    let mut out = Vec::new();
+    let mut append = |kind, payload: &[u8]| {
+        let frame = wire::Frame {
+            kind,
+            build_id: request.binding.build_id,
+            request_id: request.request_id,
+            payload,
+        };
+        let n = wire::encode_frame(frame, &mut buffer).unwrap();
+        out.extend_from_slice(&buffer[..n]);
+    };
+    let mut begin = (body.len() as u32).to_le_bytes().to_vec();
+    begin.extend(wire::FEATURES.to_le_bytes());
+    append(wire::Kind::RequestBegin, &begin);
+    let mut offset = 0u32;
+    for part in body.chunks(wire::PAYLOAD_MAX - 4) {
+        let mut payload = offset.to_le_bytes().to_vec();
+        payload.extend_from_slice(part);
+        append(wire::Kind::RequestChunk, &payload);
+        offset += part.len() as u32;
+    }
+    append(wire::Kind::RequestEnd, &snapshot::crc32c(&[&body]));
+    out
+}
+
+/// One round of the shipped worker for `repo`, with the ruleset call answered
+/// by `errno` before the worker runs (None: no outer filter). The worker keeps
+/// its product deadlines (stage A 5 ms, the request at most 50 ms), so a
+/// deadline exit (75) is run again a bounded number of times. Exit 1, the
+/// round failing without Complete, is never run again.
+#[cfg(target_os = "linux")]
+fn shipped_round(
+    repo: &std::path::Path,
+    errno: Option<u32>,
+) -> (std::process::Output, Vec<u8>, Fixture) {
+    let request = request_frames(&git_request(repo));
+    for attempt in 0.. {
+        let fixture = Fixture::new(&format!("landlock-{errno:?}-{attempt}"));
+        File::from(fixture.write.try_clone().unwrap())
+            .write_all(&request)
+            .unwrap();
+        let mut command = Command::new(binary());
+        fixture.prepare(&mut command, false);
+        if let Some(errno) = errno {
+            let program = ruleset_answers(errno);
+            let outer = move || {
+                // SAFETY: integer-only restriction, required to stack a filter unprivileged.
+                if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                stack(&program)
+            };
+            // SAFETY: the closure makes two system calls on owned, allocated-before-fork data.
+            unsafe {
+                command.pre_exec(outer);
+            }
+        }
+        let out = command.arg("__collect-v1").output().unwrap();
+        if out.status.code() != Some(bingsu_core::collection::wire::DEADLINE_EXIT_CODE)
+            || attempt == 4
+        {
+            return (out, request, fixture);
+        }
+    }
+    unreachable!()
+}
+
+/// Every frame the worker wrote, in order.
+#[cfg(target_os = "linux")]
+fn written_frames(bytes: &[u8]) -> Vec<bingsu_core::collection::wire::Frame<'_>> {
+    use bingsu_core::collection::wire;
+    let mut rest = bytes;
+    let mut frames = Vec::new();
+    while !rest.is_empty() {
+        let len = wire::frame_len(&rest[..wire::HEADER]).unwrap();
+        frames.push(wire::decode_frame(&rest[..len]).unwrap());
+        rest = &rest[len..];
+    }
+    frames
+}
+
+/// The git value the helper would keep from a completed round.
+#[cfg(target_os = "linux")]
+fn completed_git(repo: &std::path::Path, bytes: &[u8]) -> bingsu_core::field::Value {
+    use bingsu_core::{
+        collection::wire::{EndReason, Transcript},
+        field,
+        snapshot::Clock,
+    };
+    let request = git_request(repo);
+    let mut transcript = Transcript::with_catalog(&request, field::BUILTIN).unwrap();
+    for (i, frame) in written_frames(bytes).into_iter().enumerate() {
+        transcript.accept(frame).unwrap();
+        if i == 0 {
+            transcript.request_sent().unwrap();
+        }
+    }
+    let clock = Clock {
+        boot: [1; 16],
+        kind: 1,
+        domain: [5; 16],
+        resume: 0,
+        now: 1,
+    };
+    let completed = transcript
+        .finish(EndReason::Complete, clock)
+        .unwrap()
+        .unwrap();
+    completed
+        .updates
+        .into_iter()
+        .find(|u| u.segment == bingsu_core::collection::git::SEGMENT)
+        .and_then(|u| u.value)
+        .expect("git value")
+}
+
+#[cfg(target_os = "linux")]
+fn git_text(value: &bingsu_core::field::Value, name: &str) -> Option<String> {
+    use bingsu_core::field::{self, FieldValue};
+    match &value.fields[field::BUILTIN[3].field_index(name).unwrap()].value {
+        FieldValue::Text(text) => Some(text.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+// Landlock이 없는 커널(시작 단계의 VERSION 질의가 ENOSYS·EOPNOTSUPP)에서 배포 작업 프로세스는 Ready에 ABI 0을
+// 싣고, 회차를 단계 A만으로 끝내 Complete와 종료 0을 낸다. 같은 질의가 EPERM이면 Ready 전에 멈추고 요청을
+// 읽지 않는다. 대조(바깥 필터 없음)는 Landlock이 있어 단계 A 뒤로 나아간다.
+// 이것을 실패시키는 것: 작업 프로세스가 ABI 0에서 Access에 표시를 넣지 않는 것(38·95에서 가두기 생성이
+// 38·95를 받아 종료 1), restrict_to가 KernelAbsent를 무시하는 것(같음), 내려간 뒤 보장을 Some으로 두는 것
+// (git 값이 B 이후로 감), 표시를 늘 넣는 것(대조에서 openat2 보장과 어긋나 종료 1), 시작 판정을 모든 errno로
+// 넓히는 것(EPERM에서 Ready가 나옴).
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_answer_decides_stage_a_or_no_start() {
+    use bingsu_core::collection::wire::Kind;
+    let repo = landlock_repository("answer");
+    for errno in [Some(38), Some(95), None, Some(1)] {
+        let (out, request, fixture) = shipped_round(&repo, errno);
+        if errno == Some(1) {
+            assert!(
+                !out.status.success() && out.stdout.is_empty(),
+                "{errno:?}: {out:?}"
+            );
+            // Startup failed before Ready, so the request is still unread.
+            assert_eq!(
+                // SAFETY: the child has exited; parent observation of its private pipe.
+                unsafe { libc::fcntl(fixture.read.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+                0
+            );
+            let mut left = vec![0; request.len()];
+            File::from(fixture.read.try_clone().unwrap())
+                .read_exact(&mut left)
+                .unwrap();
+            assert_eq!(left, request);
+            continue;
+        }
+        assert!(out.status.success(), "{errno:?}: {out:?}");
+        let frames = written_frames(&out.stdout);
+        assert_eq!(
+            frames.first().map(|f| f.kind),
+            Some(Kind::Ready),
+            "{errno:?}"
+        );
+        assert_eq!(
+            frames.last().map(|f| f.kind),
+            Some(Kind::Complete),
+            "{errno:?}"
+        );
+        let abi = u32::from_le_bytes(frames[0].payload[12..16].try_into().unwrap());
+        let stage = git_text(&completed_git(&repo, &out.stdout), "stage");
+        if errno.is_some() {
+            assert_eq!(abi, 0, "{errno:?}");
+            assert_eq!(stage.as_deref(), Some("A"), "{errno:?}");
+        } else {
+            assert!(abi >= 1, "BLOCKED: Landlock required for the control");
+            assert_ne!(stage.as_deref(), Some("A"), "control");
+        }
+    }
+    fs::remove_dir_all(repo).unwrap();
+}
+
+// 시작 단계에서 Landlock이 답했는데 회차의 가두기 생성이 실패하면(여기서는 ENOSYS) 회차가 실패한다. 단계 A로
+// 내려가는 것은 시작 단계의 답뿐이다. 바깥 필터는 시작 단계의 쓰기 거부 ruleset과 회차의 읽기 ruleset을 가르지
+// 못하므로(크기 8, flags 0으로 같다) 시작 단계를 실제로 설치한 자식 안에서 bootstrap 필터 뒤에 쌓는다.
+// 이것을 실패시키는 것: 가두기 오류를 모두 단계 A로 돌리는 것(회차가 Ok가 됨).
+#[cfg(target_os = "linux")]
+#[test]
+fn read_layer_failure_after_landlock_startup_fails_the_round() {
+    let repo = landlock_repository("late");
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "late_read_layer_failure_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("BINGSU_LANDLOCK_REPO", &repo)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(repo).unwrap();
+    assert!(
+        out.status.success()
+            && String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line == "late read layer PASS"),
+        "{out:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "invoked by read_layer_failure_after_landlock_startup_fails_the_round"]
+fn late_read_layer_failure_child() {
+    use std::time::{Duration, Instant};
+    struct Count(usize);
+    impl update_sink::UpdateSink for Count {
+        fn update(&mut self, _: bingsu_core::collection::wire::Update) -> std::io::Result<()> {
+            self.0 += 1;
+            Ok(())
+        }
+        fn progress(&mut self, _: bingsu_core::collection::wire::Progress) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let repo = PathBuf::from(std::env::var_os("BINGSU_LANDLOCK_REPO").unwrap());
+    let request = git_request(&repo);
+    // Bound a failed mutation too; the parent never waits indefinitely.
+    // SAFETY: process-local alarm; no signal handler is installed for SIGALRM.
+    unsafe { libc::alarm(30) };
+    // The shipped protection order (worker::protected), with the outer filter
+    // stacked after initial_filter: the bootstrap filter still admits it.
+    limits::install_base().unwrap();
+    limits::drop_capabilities().unwrap();
+    sys::no_new_privs().unwrap();
+    assert_ne!(
+        sys::initial_filter().unwrap(),
+        0,
+        "BLOCKED: Landlock required"
+    );
+    stack(&ruleset_answers(38)).unwrap();
+    limits::lower_as_under_filter().unwrap();
+    sys::final_filter().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let access = safe_read::Access::probe(&mut meter::Meter::new(deadline)).unwrap();
+    let mut sink = Count(0);
+    let result = git::collect_with_deadlines(
+        &request,
+        &mut sink,
+        meter::Meter::new(deadline),
+        access,
+        git::StageDeadlines {
+            a_ms: 20_000,
+            b_ms: 20_000,
+            c_ms: 20_000,
+            d_ms: 20_000,
+            path_ms: 20_000,
+            lang_ms: 20_000,
+        },
+    );
+    // The filter refuses writes to fd 2; report on fd 1 before judging.
+    println!("\nlate round {result:?} updates={}", sink.0);
+    assert!(
+        matches!(
+            result,
+            Err(git::CollectError::Read(safe_read::ReadError::Io(38)))
+        ),
+        "{result:?}"
+    );
+    // Stage A went out before the read layer, as in every Linux round.
+    assert_eq!(sink.0, 1);
+    println!("late read layer PASS");
+    // SAFETY: end the isolated child without returning to libtest.
+    unsafe { libc::_exit(0) };
+}

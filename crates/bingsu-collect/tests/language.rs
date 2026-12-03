@@ -1068,3 +1068,139 @@ fn a_partial_language_write_fails_the_round() {
     assert!(frames.iter().any(|f| f[10] == LANGUAGE_TAG));
     assert!(!frames.iter().any(|f| f[10] == COMPLETE_TAG));
 }
+
+/// A repository whose later stages could run (HEAD names a branch with a loose
+/// ref, plain config) and whose folder names a Python version.
+#[cfg(target_os = "linux")]
+fn landlock_repository(f: &Fixture) -> PathBuf {
+    let repo = f.dir("repo");
+    for (name, bytes) in [
+        (".git/HEAD", &b"ref: refs/heads/main\n"[..]),
+        (
+            ".git/refs/heads/main",
+            b"0123456789abcdef0123456789abcdef01234567",
+        ),
+        (".git/config", b"[core]\nrepositoryformatversion=0\n"),
+        (".python-version", b"3.12.1\n"),
+    ] {
+        let path = repo.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    repo
+}
+
+/// A git, folder and Python round of `access` over that repository: its
+/// result, sink and meter events.
+#[cfg(target_os = "linux")]
+fn landlock_round(
+    f: &Fixture,
+    access: Access,
+) -> (Result<(), git::CollectError>, Sink, Vec<String>) {
+    let repo = landlock_repository(f);
+    let mut r = request(&repo, &f.0, vec![python()]);
+    r.binding.mask |= 1 << bingsu_core::collection::git::SEGMENT;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let output = Rc::clone(&events);
+    let mut m = meter();
+    m.hook = Some(Box::new(move |event| {
+        output.borrow_mut().push(event.to_owned())
+    }));
+    let mut sink = Sink::default();
+    let result = git::collect_with_deadlines(&r, &mut sink, m, access, deadlines());
+    let events = events.borrow().clone();
+    (result, sink, events)
+}
+
+// Landlock이 없는 커널(시작 단계의 VERSION 질의가 ENOSYS·EOPNOTSUPP)에는 읽기 가두기가 없어 내용 읽기 보장도
+// 없다. 회차는 가두기를 걸지 않고 단계 A와 경로 사실만 보낸 뒤 Ok로 끝난다. B·C·D와 언어는 보장이 없어 열지
+// 않는다. 이것을 실패시키는 것: restrict_to가 KernelAbsent를 무시하고 가두기를 거는 것(Landlock이 있는 시험
+// 커널에서 보장이 생겨 B와 언어 결과가 나옴), 내려간 뒤 보장을 Some으로 두는 것(B가 나옴).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernel_without_landlock_keeps_stage_a_and_path_facts() {
+    use bingsu_core::{
+        collection::git::SEGMENT,
+        field::{BUILTIN as SEGMENTS, Field, FieldValue},
+    };
+    if case("a_kernel_without_landlock_keeps_stage_a_and_path_facts", 1).is_none() {
+        return;
+    }
+    let f = Fixture::new();
+    // Without Landlock the shipped filter refuses openat2: Stepwise, no guarantee.
+    let (result, sink, events) =
+        landlock_round(&f, Access::stage_a_only().kernel_without_landlock());
+    assert!(result.is_ok(), "{result:?}");
+    let git: Vec<_> = sink
+        .updates
+        .iter()
+        .filter(|u| u.segment == SEGMENT)
+        .map(|u| u.value.as_ref().unwrap())
+        .collect();
+    assert_eq!(git.len(), 1, "{git:?}");
+    let field = |name| &git[0].fields[SEGMENTS[3].field_index(name).unwrap()];
+    match &field("stage").value {
+        FieldValue::Text(stage) => assert_eq!(stage.as_str(), "A"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(field("branch").state, bingsu_core::field::ValueState::Known);
+    for name in [
+        "staged",
+        "modified",
+        "untracked",
+        "conflicted",
+        "filtered",
+        "ahead",
+        "behind",
+        "stash",
+    ] {
+        assert_eq!(field(name), &Field::PENDING, "{name}");
+    }
+    assert!(
+        sink.updates
+            .iter()
+            .any(|u| u.segment == 1 && u.facts.is_some())
+    );
+    assert!(sink.progress.iter().any(|p| p.stage_a_complete));
+    assert!(sink.languages.is_empty(), "{:?}", sink.languages);
+    for event in ["read_layer_absent", "languages", "language_unreadable"] {
+        assert!(events.iter().any(|e| e == event), "{event}: {events:?}");
+    }
+    for event in [
+        "preflight_start",
+        "stage_b",
+        "stage_c",
+        "stage_d",
+        "before_worktree_stat",
+        "before_language_open",
+    ] {
+        assert!(!events.iter().any(|e| e == event), "{event}: {events:?}");
+    }
+}
+
+// 시작 단계가 Landlock 없음을 알렸는데 보장이 있으면 상태가 어긋난 것이다. 가두기 없이 내용을 읽지 않고
+// 회차를 실패시킨다. 이것을 실패시키는 것: KernelAbsent 갈래에서 보장 검사를 지우는 것(이 시험 프로세스의
+// openat2 보장으로 B와 언어가 돌아 회차가 Ok).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_guarantee_without_landlock_fails_the_round() {
+    if case("a_guarantee_without_landlock_fails_the_round", 1).is_none() {
+        return;
+    }
+    let f = Fixture::new();
+    let (result, sink, events) = landlock_round(&f, full_access().kernel_without_landlock());
+    assert!(
+        matches!(
+            result,
+            Err(git::CollectError::Read(safe_read::ReadError::Denied))
+        ),
+        "{result:?}"
+    );
+    assert!(sink.languages.is_empty(), "{:?}", sink.languages);
+    assert!(
+        !events
+            .iter()
+            .any(|e| e == "read_layer_absent" || e == "stage_b"),
+        "{events:?}"
+    );
+}

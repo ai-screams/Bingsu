@@ -66,6 +66,17 @@ fn execute() -> std::io::Result<()> {
     let access = probe_before_ready(&mut fds)?;
     #[cfg(target_os = "linux")]
     let access = probe_before_ready()?;
+    // On Linux initial_filter reports ABI 0 only for LandlockState::Absent:
+    // install_mask_with refuses a zero ABI, and every other Landlock failure
+    // already ended startup before Ready. Such a kernel has no read layer, so
+    // the round keeps stage A instead of failing on it (fails without it:
+    // startup's landlock_answer_decides_stage_a_or_no_start).
+    #[cfg(target_os = "linux")]
+    let access = if landlock == 0 {
+        access.kernel_without_landlock()
+    } else {
+        access
+    };
     exchange(
         &mut fds,
         &mut buffer,
