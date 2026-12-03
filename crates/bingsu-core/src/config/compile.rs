@@ -67,7 +67,7 @@ left = ["char"]
 [layout.when.narrow]
 max_cols = 59
 [layout.when.narrow.style]
-template = "{@group}{host} {@end}{dir}{@group} {git}{@end}{@nl}{@group}{duration} {@end}{char}"
+template = "{@group}{host} {@end}{dir}{@group} {git}{@end}{@nl}{@group}{duration} {@end}{char} "
 [segment.dir]
 shorten = ["repo", "abbrev", "depth"]
 "#;
@@ -611,8 +611,8 @@ pub fn compile(
         ..
     } = banded;
     let one = |src: &str| compile_builtin(src, &[]).map(|mut v| v.remove(0));
-    let transient = one("{char}").map_err(|_| Vec::new())?;
-    let vi = one("{char}").map_err(|_| Vec::new())?;
+    let transient = one("{char} ").map_err(|_| Vec::new())?;
+    let vi = one("{char} ").map_err(|_| Vec::new())?;
     let setup = builtin_setup(r);
     let exec_units = exec_units(
         r,

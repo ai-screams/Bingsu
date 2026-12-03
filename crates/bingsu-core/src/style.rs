@@ -391,6 +391,12 @@ pub fn generate(
             });
         }
         run(&mut out, line.left, &o, false);
+        // The input starts right after the last line's left side. When that side ends in
+        // the input marker, one plain cell keeps the typed text off the marker (and off
+        // the end shape of a block marker).
+        if n + 1 == lines.len() && line.left.last() == Some(&"char") {
+            out.push(' ');
+        }
         if !line.right.is_empty() {
             out.push_str("{@fill:");
             out.push_str(fill_name(o.fill.unwrap_or(FillKind::Space)));
@@ -478,12 +484,12 @@ mod tests {
         let tri = generate(preset("triangle").unwrap(), &StyleOptions::default(), &TWO).unwrap();
         assert_eq!(
             tri,
-            "{dir:block}{@sep:triangle}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{@sep:triangle}{time:block}{@nl}{char:block}{@tail:triangle}"
+            "{dir:block}{@sep:triangle}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{@sep:triangle}{time:block}{@nl}{char:block}{@tail:triangle} "
         );
         let lean = generate(preset("lean").unwrap(), &StyleOptions::default(), &TWO).unwrap();
         assert_eq!(
             lean,
-            "{dir}{@sep:flat}{git}{@fill:space}{status}{@sep:flat}{time}{@nl}{char}"
+            "{dir}{@sep:flat}{git}{@fill:space}{status}{@sep:flat}{time}{@nl}{char} "
         );
         for t in [tri, lean] {
             assert!(compile(&t, BUILTIN).is_ok(), "{t}");
@@ -501,26 +507,26 @@ mod tests {
         let g = |n| generate(preset(n).unwrap(), &StyleOptions::default(), &TWO).unwrap();
         assert_eq!(
             g("pill"),
-            "{@group}{@head:round}{dir:block}{@tail:round}{@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group}{@head:round}{time:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round}"
+            "{@group}{@head:round}{dir:block}{@tail:round}{@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group}{@head:round}{time:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round} "
         );
         assert_eq!(
             g("slant"),
-            "{dir:block}{@sep:slant}{git:block}{@tail:slant}{@fill:space}{@head:slant}{status:block}{@sep:slant}{time:block}{@nl}{char:block}{@tail:slant}"
+            "{dir:block}{@sep:slant}{git:block}{@tail:slant}{@fill:space}{@head:slant}{status:block}{@sep:slant}{time:block}{@nl}{char:block}{@tail:slant} "
         );
         // `capsule`: TWO has two blocks on each side. Round caps sit only on the outer ends of a side
         // (head before the first block, tail after the last); between blocks the triangle separator.
         assert_eq!(
             g("capsule"),
-            "{@head:round}{dir:block}{@sep:triangle}{git:block}{@tail:round}{@fill:space}{@head:round}{status:block}{@sep:triangle}{time:block}{@tail:round}{@nl}{@head:round}{char:block}{@tail:round}"
+            "{@head:round}{dir:block}{@sep:triangle}{git:block}{@tail:round}{@fill:space}{@head:round}{status:block}{@sep:triangle}{time:block}{@tail:round}{@nl}{@head:round}{char:block}{@tail:round} "
         );
         assert_eq!(g("diamond"), g("pill").replace("round", "triangle"));
         assert_eq!(
             g("block"),
-            "{dir:block}{git:block}{@fill:space}{status:block}{time:block}{@nl}{char:block}"
+            "{dir:block}{git:block}{@fill:space}{status:block}{time:block}{@nl}{char:block} "
         );
         assert_eq!(
             g("bracket"),
-            "{@group}[{dir}]{@end}{@group}[{git}]{@end}{@fill:space}{@group}[{status}]{@end}{@group}[{time}]{@end}{@nl}{char}"
+            "{@group}[{dir}]{@end}{@group}[{git}]{@end}{@fill:space}{@group}[{status}]{@end}{@group}[{time}]{@end}{@nl}{char} "
         );
         let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
         assert_eq!(
@@ -546,7 +552,7 @@ mod tests {
             gap: Some(true),
             ..StyleOptions::default()
         };
-        let pill = "{@group}{@head:round}{dir:block}{@tail:round} {@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group} {@head:round}{time:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round}";
+        let pill = "{@group}{@head:round}{dir:block}{@tail:round} {@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group} {@head:round}{time:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round} ";
         assert_eq!(g("pill", gap), pill);
         assert_eq!(g("diamond", gap), pill.replace("round", "triangle"));
         let flat = Some(Cap::Shape(Shape::Flat));
@@ -559,7 +565,7 @@ mod tests {
         assert_eq!(g("block", block), pill.replace("round", "flat"));
         assert_eq!(
             g("bracket", gap),
-            "{@group}[{dir}]{@end}{@sep:flat}{@group}[{git}]{@end}{@fill:space}{@group}[{status}]{@end}{@sep:flat}{@group}[{time}]{@end}{@nl}{char}"
+            "{@group}[{dir}]{@end}{@sep:flat}{@group}[{git}]{@end}{@fill:space}{@group}[{status}]{@end}{@sep:flat}{@group}[{time}]{@end}{@nl}{char} "
         );
     }
 
@@ -669,6 +675,43 @@ mod tests {
         assert_eq!(lean.over(all), lean);
     }
 
+    // The input starts after the last line's left side, so one plain blank follows `char` there: before the
+    // fill when a right side follows, and nowhere else.
+    // 이것을 실패시키는 것: 공백을 마지막 줄 조건 없이 붙이는 것(첫 줄 `char`에도 붙음), `char`가 아닌 끝에도 붙이는 것,
+    // 오른쪽 묶음 뒤(줄 끝)에 붙이는 것, 공백을 빼는 것, 사용자가 쓴 템플릿에도 공백을 붙이는 것(`resolve`가 생성기를 거치게 함).
+    #[test]
+    fn one_blank_follows_the_input_marker_on_the_last_line() {
+        let lean = preset("lean").unwrap();
+        let none = StyleOptions::default();
+        let g = |lines: &[LineLayout<'_>]| generate(lean, &none, lines).unwrap();
+        let line = |left: &'static [&'static str], right: &'static [&'static str]| LineLayout {
+            left,
+            right,
+        };
+        assert_eq!(
+            g(&[line(&["dir", "char"], &["status"])]),
+            "{dir}{@sep:flat}{char} {@fill:space}{status}"
+        );
+        assert_eq!(g(&[line(&["char", "dir"], &[])]), "{char}{@sep:flat}{dir}");
+        assert_eq!(
+            g(&[line(&["char"], &[]), line(&["dir"], &[])]),
+            "{char}{@nl}{dir}"
+        );
+        assert_eq!(
+            g(&[line(&["dir"], &[]), line(&["char"], &[])]),
+            "{dir}{@nl}{char} "
+        );
+        // A template the user wrote is passed through as written.
+        let (t, _) = resolve(
+            lean,
+            &none,
+            Some("{dir}{@nl}{char}"),
+            &[line(&["char"], &[])],
+        )
+        .unwrap();
+        assert_eq!(t, "{dir}{@nl}{char}");
+    }
+
     // The generated text must stay within the compiler's source cap. With the
     // lean preset a left run costs 16 bytes per `dir` (5 + a flat separator)
     // and 17 per `time`, minus eleven for the last separator.
@@ -719,13 +762,13 @@ mod tests {
 
     // Templates of approved shapes (the four presets without gaps, and three mixes of
     // outer end, joint and inner end), copied from the setup wizard's captures.
-    const NEW_PILL: &str = "{@group}{@head:round}{host:block}{@tail:round}{@end}{@group}{@head:round}{dir:block}{@tail:round}{@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group}{@head:round}{duration:block}{@tail:round}{@end}{@group}{@head:round}{jobs:block}{@tail:round}{@end}{@group}{@head:round}{venv:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round}";
-    const NEW_DIAMOND: &str = "{@group}{@head:triangle}{host:block}{@tail:triangle}{@end}{@group}{@head:triangle}{dir:block}{@tail:triangle}{@end}{@group}{@head:triangle}{git:block}{@tail:triangle}{@end}{@fill:space}{@group}{@head:triangle}{status:block}{@tail:triangle}{@end}{@group}{@head:triangle}{duration:block}{@tail:triangle}{@end}{@group}{@head:triangle}{jobs:block}{@tail:triangle}{@end}{@group}{@head:triangle}{venv:block}{@tail:triangle}{@end}{@nl}{@head:triangle}{char:block}{@tail:triangle}";
-    const NEW_BLOCK: &str = "{host:block}{dir:block}{git:block}{@fill:space}{status:block}{duration:block}{jobs:block}{venv:block}{@nl}{char:block}";
-    const NEW_BRACKET: &str = "{@group}[{host}]{@end}{@group}[{dir}]{@end}{@group}[{git}]{@end}{@fill:space}{@group}[{status}]{@end}{@group}[{duration}]{@end}{@group}[{jobs}]{@end}{@group}[{venv}]{@end}{@nl}{char}";
-    const ROUND_SLANT_TRIANGLE: &str = "{@head:round}{host:block}{@sep:slant}{dir:block}{@sep:slant}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{@sep:slant}{duration:block}{@sep:slant}{jobs:block}{@sep:slant}{venv:block}{@tail:round}{@nl}{@head:round}{char:block}{@tail:triangle}";
-    const SLANT_ROUND_SLANT: &str = "{@head:slant}{host:block}{@sep:round}{dir:block}{@sep:round}{git:block}{@tail:slant}{@fill:space}{@head:slant}{status:block}{@sep:round}{duration:block}{@sep:round}{jobs:block}{@sep:round}{venv:block}{@tail:slant}{@nl}{@head:slant}{char:block}{@tail:slant}";
-    const FLAT_NONE_TRIANGLE: &str = "{@head:flat}{host:block}{dir:block}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{duration:block}{jobs:block}{venv:block}{@tail:flat}{@nl}{@head:flat}{char:block}{@tail:triangle}";
+    const NEW_PILL: &str = "{@group}{@head:round}{host:block}{@tail:round}{@end}{@group}{@head:round}{dir:block}{@tail:round}{@end}{@group}{@head:round}{git:block}{@tail:round}{@end}{@fill:space}{@group}{@head:round}{status:block}{@tail:round}{@end}{@group}{@head:round}{duration:block}{@tail:round}{@end}{@group}{@head:round}{jobs:block}{@tail:round}{@end}{@group}{@head:round}{venv:block}{@tail:round}{@end}{@nl}{@head:round}{char:block}{@tail:round} ";
+    const NEW_DIAMOND: &str = "{@group}{@head:triangle}{host:block}{@tail:triangle}{@end}{@group}{@head:triangle}{dir:block}{@tail:triangle}{@end}{@group}{@head:triangle}{git:block}{@tail:triangle}{@end}{@fill:space}{@group}{@head:triangle}{status:block}{@tail:triangle}{@end}{@group}{@head:triangle}{duration:block}{@tail:triangle}{@end}{@group}{@head:triangle}{jobs:block}{@tail:triangle}{@end}{@group}{@head:triangle}{venv:block}{@tail:triangle}{@end}{@nl}{@head:triangle}{char:block}{@tail:triangle} ";
+    const NEW_BLOCK: &str = "{host:block}{dir:block}{git:block}{@fill:space}{status:block}{duration:block}{jobs:block}{venv:block}{@nl}{char:block} ";
+    const NEW_BRACKET: &str = "{@group}[{host}]{@end}{@group}[{dir}]{@end}{@group}[{git}]{@end}{@fill:space}{@group}[{status}]{@end}{@group}[{duration}]{@end}{@group}[{jobs}]{@end}{@group}[{venv}]{@end}{@nl}{char} ";
+    const ROUND_SLANT_TRIANGLE: &str = "{@head:round}{host:block}{@sep:slant}{dir:block}{@sep:slant}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{@sep:slant}{duration:block}{@sep:slant}{jobs:block}{@sep:slant}{venv:block}{@tail:round}{@nl}{@head:round}{char:block}{@tail:triangle} ";
+    const SLANT_ROUND_SLANT: &str = "{@head:slant}{host:block}{@sep:round}{dir:block}{@sep:round}{git:block}{@tail:slant}{@fill:space}{@head:slant}{status:block}{@sep:round}{duration:block}{@sep:round}{jobs:block}{@sep:round}{venv:block}{@tail:slant}{@nl}{@head:slant}{char:block}{@tail:slant} ";
+    const FLAT_NONE_TRIANGLE: &str = "{@head:flat}{host:block}{dir:block}{git:block}{@tail:triangle}{@fill:space}{@head:triangle}{status:block}{duration:block}{jobs:block}{venv:block}{@tail:flat}{@nl}{@head:flat}{char:block}{@tail:triangle} ";
 
     fn end(s: Shape) -> Option<Cap> {
         Some(Cap::Shape(s))
