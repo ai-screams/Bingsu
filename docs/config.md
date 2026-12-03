@@ -184,6 +184,10 @@ A key you write lays over the preset's value, key by key, and that includes the 
 `separator = "triangle"` draws exactly what `preset = "capsule"` draws. A template (`style.template`) replaces the
 preset and all of these keys.
 
+The built-in layouts and the presets leave one blank cell after the input marker (`char`, and the end shape of its block),
+on the terminal's default background, so typed text does not touch the marker; the same blank follows the marker on the
+shortened past line and on the vi line. A template you write yourself is drawn as written: add the blank there if you want it.
+
 `separator = "caps"` repeats the outer and the inner end on every block, so each segment sits in a block of its own
 and the blocks touch; `pill` and `diamond` draw that way. No built-in preset turns `gap` on: `gap = true` puts one
 blank cell between such blocks:

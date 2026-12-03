@@ -420,6 +420,13 @@ fn check_ends(
             }
             None => (&c[..], &[]),
         };
+        // The input line ends in one blank cell on the default background: the space that
+        // keeps typed text off the marker (and off the end shape).
+        if n + 1 == lines.len() {
+            left = left
+                .strip_suffix(&[blank])
+                .unwrap_or_else(|| panic!("{what} line {n}: no input space: {c:?}"));
+        }
         if stray {
             left = left.strip_suffix(&[blank]).unwrap_or(left);
             right = right.strip_prefix(&[blank]).unwrap_or(right);
@@ -476,7 +483,7 @@ fn compiled(o: &StyleOptions, left: &[&str], right: &[&str]) -> Vec<CompiledLine
 // the fill side only).
 // 이것을 실패시키는 것: `none` + 빈칸을 그룹으로 만들어 바깥 끝을 첫 그룹 안에 두는 것(첫 세그먼트가 비면 끝이
 // 사라짐), 끝을 빈칸 그룹 밖에 두는 것(마지막 세그먼트가 비면 꼬리 앞에 빈칸이 남고 꼬리 색이 빠짐), 빈칸을 채움
-// 반대쪽(화면 가장자리)에 두는 것, 오른쪽 줄에서 끝을 바꿔 쓰지 않는 것.
+// 반대쪽(화면 가장자리)에 두는 것, 오른쪽 줄에서 끝을 바꿔 쓰지 않는 것, 마지막 줄 왼쪽 끝의 입력 앞 빈 칸(기본 배경)을 빼는 것.
 #[test]
 fn every_block_shape_combination_draws_a_sound_line() {
     let all: Vec<&str> = LEFT.iter().chain(&RIGHT).copied().collect();

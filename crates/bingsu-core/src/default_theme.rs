@@ -49,7 +49,7 @@ pub const NARROW: Band = Band {
 /// required and anchor the two lines. Generated `lean` layouts instead use
 /// flat separators, cleaned up between visible plain segments.
 pub const NARROW_TEMPLATE: &str =
-    "{@group}{host} {@end}{dir}{@group} {git}{@end}{@nl}{@group}{duration} {@end}{char}";
+    "{@group}{host} {@end}{dir}{@group} {git}{@end}{@nl}{@group}{duration} {@end}{char} ";
 
 pub(crate) const DIR_METHODS: &[Method] = &[Method::Repo, Method::Abbrev(1), Method::Depth(1)];
 
@@ -153,8 +153,8 @@ impl DefaultTheme {
             variants: vec![lines(preset_name, &LINES)?, compile_all(NARROW_TEMPLATE)?],
             bands,
             band_order,
-            transient: one_line("{char}")?,
-            vi: one_line("{char}")?,
+            transient: one_line("{char} ")?,
+            vi: one_line("{char} ")?,
             palette,
             setup,
         })
@@ -279,6 +279,30 @@ mod tests {
         }
     }
 
+    // 입력 앞의 한 칸: 입력 줄(넓은 구간과 narrow 구간), 줄인 지난 줄, vi 줄이 모두 `char`(와 꼬리) 뒤에 기본 배경의
+    // 빈 칸으로 끝난다. 칸은 SGR 초기화 뒤에 온다.
+    // 이것을 실패시키는 것: 생성기가 마지막 줄 끝에 공백을 붙이지 않는 것(넓은 구간), `NARROW_TEMPLATE` 끝 공백을 빼는 것,
+    // `transient`나 `vi` 템플릿의 `{char} `에서 공백을 빼는 것, 공백을 SGR 초기화 앞(블록 배경 안)에 두는 것.
+    #[test]
+    fn input_gets_one_default_blank_after_the_marker() {
+        for width in [100, 59] {
+            let r = draw(Shell::Fish, width);
+            for (what, field) in [
+                ("left", &r.left),
+                ("transient", &r.transient_left),
+                ("vi_insert", &r.vi_insert),
+                ("vi_command", &r.vi_command),
+            ] {
+                let t = String::from_utf8_lossy(field);
+                assert!(
+                    t.ends_with("\u{1b}[0m ") || (t.ends_with(' ') && !t.contains('\u{1b}')),
+                    "{what} at {width}: {t:?}"
+                );
+                assert!(!t.ends_with("  "), "{what} at {width}: {t:?}");
+            }
+        }
+    }
+
     // 이것을 실패시키는 것: narrow 구간을 빼거나 경계를 바꾸는 것(59칸에서 duration이 입력 줄로 내려오지 않음).
     #[test]
     fn narrow_band_moves_duration_beside_char() {
@@ -313,7 +337,7 @@ mod tests {
                     .replace(['\u{1}', '\u{2}'], "")
             };
             let left = strip(&r.left);
-            assert_eq!(left, "\u{276F}", "{shell:?} input line indented: {left:?}");
+            assert_eq!(left, "\u{276F} ", "{shell:?} input line indented: {left:?}");
             let upper = strip(&r.upper);
             assert_eq!(
                 upper,

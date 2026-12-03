@@ -236,8 +236,8 @@ fn tiny_widths() {
     assert_eq!(input(0), "");
     assert_eq!(input(1), ">");
     assert_eq!(input(2), "\u{276F}");
-    // Width 3 (target 2): step 6 already fits the plain `❯`.
-    assert_eq!(input(3), "\u{276F}");
+    // Width 3 (target 2): step 6 already fits the plain `❯` and its space.
+    assert_eq!(input(3), "\u{276F} ");
     assert!(lay(&lines, &f, &opts(1))[0].minimal);
     assert_eq!(text(&lay(&lines, &f, &opts(3))[0].left), "\u{2026}");
 }
@@ -279,7 +279,7 @@ fn lean_gaps_follow_visible_segments() {
         assert_eq!(text(&out[0].left), upper, "mask {mask}");
         assert_eq!(
             text(&out[1].left),
-            if mask & 4 != 0 { "3s ❯" } else { "❯" },
+            if mask & 4 != 0 { "3s ❯ " } else { "❯ " },
             "mask {mask}"
         );
         if mask == 0 {
