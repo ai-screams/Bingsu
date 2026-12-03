@@ -37,7 +37,7 @@ use crate::config::merge::{MNode, MTable, MValue, Merged};
 use crate::config::source::Trust;
 use crate::config::tree::Value;
 use crate::default_theme::{DIR_METHODS, SETUP};
-use crate::diag::Diagnostic;
+use crate::diag::{Diagnostic, SourceId};
 use crate::diag_codes as codes;
 use crate::diag_widths::WidthRun;
 use crate::field::BUILTIN;
@@ -234,6 +234,16 @@ fn end_shape(v: Option<&str>) -> Option<Cap> {
 /// blocks (`style.separator`: a shape is a separator glyph, `none` touching
 /// blocks, `caps` blocks with ends of their own), the gap, fill and frame. A
 /// value that is not one of the names stays unset (the check reports it).
+/// The keys `style_options` reads: a template draws in place of them.
+const STYLE_KEYS: [[&str; 2]; 6] = [
+    ["style", "separator"],
+    ["style", "outer_end"],
+    ["style", "inner_end"],
+    ["style", "gap"],
+    ["layout", "fill"],
+    ["layout", "frame"],
+];
+
 fn style_options(r: &MTable) -> StyleOptions {
     let (separator, joining) = match s(r, &["style", "separator"]) {
         Some("none") => (None, Some(Joining::Adjacent)),
@@ -500,7 +510,28 @@ fn compile_variant(
             // Lines or options written next to a template are not used:
             // say so, never drop them in silence.
             if *options != StyleOptions::default() || lay.lines.iter().any(|l| l.written) {
-                notes.push(Diagnostic::new(codes::TEMPLATE_REPLACES_STYLE, where_));
+                // When the template is the built-in `narrow` one, the user wrote no
+                // template: point at the style keys and lines they did write.
+                let place = match template.map(|n| n.origin.source) {
+                    Some(SourceId(0)) => {
+                        let mut keys: Vec<&MNode> = lay
+                            .lines
+                            .iter()
+                            .filter(|l| l.written)
+                            .flat_map(|l| l.nodes.iter())
+                            .collect();
+                        for k in STYLE_KEYS {
+                            keys.extend(get(r, &k));
+                        }
+                        if keys.is_empty() {
+                            where_
+                        } else {
+                            blame(&keys)
+                        }
+                    }
+                    _ => where_,
+                };
+                notes.push(Diagnostic::new(codes::TEMPLATE_REPLACES_STYLE, place));
             }
             // A band's own template also draws in place of the lines it
             // takes from `[layout]`: never in silence either.

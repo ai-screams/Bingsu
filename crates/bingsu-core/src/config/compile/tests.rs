@@ -1075,6 +1075,44 @@ fn a_template_replaces_lines_and_says_so() {
     );
 }
 
+// N501 blames what the user wrote: under the built-in `narrow` template it points at the style key (not the
+// preset), and for a template of the user's own it points at that template.
+// 이것을 실패시키는 것: 내장 `narrow` 템플릿 때문에 난 알림이 `preset` 값을 가리키는 것(쓰지 않은 키가 아니라 쓴 키를 가리켜야 함),
+// 사용자가 쓴 템플릿인데도 스타일 키를 가리키는 것(출처가 내장인지 보는 조건을 빼는 것).
+#[test]
+fn n501_points_at_the_keys_the_user_wrote() {
+    let places = |src: &str| {
+        let r = read(src, &[]);
+        let mut v: Vec<_> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == codes::TEMPLATE_REPLACES_STYLE)
+            .map(|d| {
+                let Place::Source { id, span } = d.at else {
+                    panic!("{:?}", d.at)
+                };
+                (id.0, span.start as usize)
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let gap = "[style]\npreset = \"pill\"\ngap = true\n";
+    assert_eq!(places(gap), [(1, gap.find("true").unwrap())]);
+    let fill = "[style]\npreset = \"pill\"\n[layout]\nfill = \"dot\"\n";
+    assert_eq!(places(fill), [(1, fill.find("\"dot\"").unwrap())]);
+    // A template of the user's own draws instead of the keys at every width (its place), and the built-in
+    // `narrow` template does under 60 columns (the key's place).
+    let own = "[style]\npreset = \"pill\"\ngap = true\ntemplate = \"{dir}{@nl}{char}\"\n";
+    assert_eq!(
+        places(own),
+        [
+            (1, own.find("true").unwrap()),
+            (1, own.find("\"{dir}").unwrap())
+        ]
+    );
+}
+
 /// One N504: its band, widths and lines arguments, and its place.
 type BandNote<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>, Place);
 

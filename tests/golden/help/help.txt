@@ -748,13 +748,16 @@ How to fix
 N501 (note)
 
 What happened
-  A `template` is set together with a preset or style options, and the template wins.
+  Style keys you wrote are not used where a template draws instead: a `style.template` of your own, or the built-in `narrow` layout, which draws under 60 columns.
 
 Why
-  A template takes precedence over the style keys, so the keys next to it have no effect.
+  A template takes precedence over the style keys. The built-in `narrow` layout is a template: under 60 columns it draws in place of `[style]`, `layout.fill` and `layout.frame`, so those keys have no effect at those widths.
 
 How to fix
-  Remove the unused style keys, or remove `style.template`.
+  To use your style under 60 columns too, turn the built-in layout off in your own config file:
+  [layout.when.narrow]
+  enabled = false
+  Or remove the unused style keys, or `style.template`.
 
 ----
 

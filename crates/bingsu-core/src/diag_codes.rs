@@ -457,9 +457,9 @@ pub const CODES: &[CodeInfo] = &[
     ),
     stable(
         TEMPLATE_REPLACES_STYLE,
-        "the template replaces the preset and options",
-        "a template takes precedence over style keys",
-        "remove the unused keys, or the template",
+        "style keys you wrote are not used where a template draws instead",
+        "a template takes precedence over style keys, and the built-in `narrow` layout is one that draws under 60 columns",
+        "to use these keys at every width, set `[layout.when.narrow] enabled = false`; or remove the unused keys, or your `style.template`",
     ),
     // Deprecated: every user segment kind is drawn (text, command, env and
     // language), so no declared segment is left to wait for a later version.
