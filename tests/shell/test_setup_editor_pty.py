@@ -55,7 +55,12 @@ def home():
 
 
 def spawn(home, *args, term="xterm-256color", rows=24, cols=80, extra=None, background=False,
-          out=None):
+          out=None, answer=None):
+    """The editor on a terminal. `answer`: what the terminal says to the
+    background query, written back in the same read that sees the query
+    (`Terminal`), so the test's own scheduling is no part of bingsu's 200 ms
+    wait for it; `opened` then does not answer. Without it the test answers,
+    or stays silent, on its own time."""
     env = {**setup_env(home), "SHELL": "/bin/zsh",
            "PATH": os.environ["PATH"], "PWD": str(home)}
     if term is not None:
@@ -68,8 +73,10 @@ def spawn(home, *args, term="xterm-256color", rows=24, cols=80, extra=None, back
     # control the job stays in the terminal's foreground group.
     run = f"{run} & echo BPID=$!; wait $!" if background else run
     script = f"echo BEFORE=$(stty -g); {run}; echo RC=$?; echo AFTER=$(stty -g)"
-    child = pexpect.spawn("/bin/sh", ["-c", script], env=env, timeout=10, dimensions=(rows, cols),
-                          cwd=str(home))
+    child = Terminal("/bin/sh", ["-c", script], env=env, timeout=10, dimensions=(rows, cols),
+                     cwd=str(home))
+    child.answer = answer
+    child.instant = answer is not None
     child.delaybeforesend = None
     child.transcript = io.BytesIO()
     child.logfile_read = child.transcript
@@ -79,7 +86,7 @@ def spawn(home, *args, term="xterm-256color", rows=24, cols=80, extra=None, back
 
 
 # Closes the child as it ends (see there): tests here spawn again too.
-from test_setup_pty import finish  # noqa: E402
+from test_setup_pty import Terminal, finish  # noqa: E402
 
 
 def ended_without_the_editor(child):
@@ -92,9 +99,11 @@ def ended_without_the_editor(child):
 
 
 def opened(child, rows=24, cols=80):
-    """Answers the background query and waits for the first whole frame."""
-    child.expect(QUERY)
-    child.send(DARK)
+    """Answers the background query (unless the terminal already did, see
+    `spawn`) and waits for the first whole frame."""
+    if not getattr(child, "instant", False):
+        child.expect(QUERY)
+        child.send(DARK)
     until(child, lambda d: any("enter save" in line for line in d), rows, cols)
 
 
@@ -128,7 +137,7 @@ def has(text):
 # 파일이 0600이 아닌 것, 저장 화면이 보인 키와 파일이 다른 것, 나간 뒤 터미널 설정이 다른 것, 대체 화면을 나가지
 # 않는 것, doctor 안내를 빼는 것. 같은 읽기의 두 번째 Enter는 단위 시험(`setup_screen`)이 읽기 경계를 정해 본다.
 def test_the_editor_saves_a_private_file_it_showed(home):
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     child.send("\r")
     until(child, has("enter write"))
@@ -149,7 +158,7 @@ def test_the_editor_saves_a_private_file_it_showed(home):
 
 # 이것을 실패시키는 것: 고친 값을 파일에 쓰지 않는 것(s로 바꾼 프리셋), 미리보기가 키마다 바뀌지 않는 것.
 def test_a_changed_value_is_written(home):
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     child.send("s")
     child.send("\r")
@@ -164,7 +173,7 @@ def test_a_changed_value_is_written(home):
 # 터미널 설정을 되돌리지 않는 것.
 @pytest.mark.parametrize(("key", "want"), [(b"q", 0), (b"\x03", 130)])
 def test_quit_and_ctrl_c_write_nothing(home, key, want):
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     child.send(key)
     code, before, after, text = finish(child)
@@ -213,7 +222,7 @@ def test_nothing_a_config_names_runs_while_the_editor_previews(home):
     os.system(f'"{touch}" "{marker}"')
     assert marker.exists(), "the command leaves the marker"
     marker.unlink()
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     for key in "soj":
         before = screen_of(child)
@@ -296,7 +305,7 @@ def test_a_new_file_is_not_made_while_the_settings_are_not_read_whole(home, case
 @pytest.mark.skipif(os.geteuid() == 0, reason="root lists a folder whatever its mode")
 def test_settings_not_read_whole_before_the_save_stop_it(home):
     conf = settings_with(home, "10-a.toml", "[style]\ngap = true\n")
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     child.send("\r")
     until(child, has("enter write"))
@@ -313,7 +322,7 @@ def test_settings_not_read_whole_before_the_save_stop_it(home):
 
 
 def test_settings_changed_while_editing_stop_the_save(home):
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     conf = home / "cfg/bingsu/conf.d"
     conf.mkdir(parents=True)
@@ -334,7 +343,7 @@ def test_settings_changed_while_editing_stop_the_save(home):
 
 # 이것을 실패시키는 것: NO_COLOR에서 고른 값을 반전으로 표시하지 않는 것.
 def test_no_color_marks_the_pick_by_reverse(home):
-    child = spawn(home, extra={"NO_COLOR": "1"})
+    child = spawn(home, extra={"NO_COLOR": "1"}, answer=DARK)
     opened(child)
     child.send("q")
     finish(child)
@@ -364,18 +373,20 @@ def screen_of(child, rows=24, cols=80):
     return screen.display
 
 
-# 이것을 실패시키는 것: 키마다 미리보기를 다시 만들지 않는 것(프리셋을 바꿔도 미리보기 줄이 그대로).
+# 이것을 실패시키는 것: 키마다 미리보기를 다시 만들지 않는 것(프리셋을 바꿔도 미리보기 줄이 그대로, 10초 뒤 시간 초과).
+# 여는 그림이 도는 중이라 화면 전체가 아니라 미리보기 줄을 기다린다: 그림의 프레임만 와도 화면은 달라져서,
+# `d != before`는 `s`의 프레임이 오기 전에 끝난다.
 def test_the_preview_follows_each_key(home):
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     before = screen_of(child)
+    row = next(i for i, line in enumerate(before) if line.startswith(" preview"))
     child.send("s")
-    after = until(child, lambda d: d != before)
+    after = until(child, lambda d: d[row + 1] != before[row + 1])
     child.send("u")
     until(child, has("undone"))
     child.send("q")
     finish(child)
-    row = next(i for i, line in enumerate(before) if line.startswith(" preview"))
     assert before[row + 1] != after[row + 1], (before[row + 1], after[row + 1])
     # The folder as the shell shows it, and this machine's name.
     assert home.name in before[row + 1], before[row + 1]
@@ -406,7 +417,7 @@ def pty_capacity():
 # 아무것도 잡지 못하므로, 그 경우는 통과하지 않고 실패로 알린다(마지막 assert).
 def test_a_key_while_a_frame_is_being_written_is_drawn(home):
     rows, cols = 100, 400
-    child = spawn(home, "--no-motion", rows=rows, cols=cols)
+    child = spawn(home, "--no-motion", rows=rows, cols=cols, answer=DARK)
     opened(child, rows, cols)
     child.send("s")
     until(child, has("writes 2 keys"), rows, cols)
@@ -456,14 +467,14 @@ def test_a_cut_host_name_is_found():
 
 
 # 이것을 실패시키는 것: 터미널의 배경 답을 편집판에 넘기지 않는 것(밝은 터미널인데 안내가 없음), 답이 없을 때 기다리기만
-# 하는 것(편집판이 열리지 않음).
+# 하는 것(편집판이 열리지 않음), 질의를 두 번 보내는 것(시험 터미널의 기록으로 셈), 답을 시험 쪽 스케줄링에 맡기는 것
+# (시험 터미널이 질의를 읽은 같은 읽기에서 답하지 않고 200 ms 넘게 늦추면 "looks light"가 오지 않음).
 def test_the_terminal_background_is_asked_once(home):
-    child = spawn(home)
-    child.expect(QUERY)
-    child.send(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
+    child = spawn(home, answer=b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
     until(child, has("the terminal looks light; pick light"))
     child.send("q")
     assert finish(child)[0] == 0
+    assert child.transcript.getvalue().count(b"\x1b]11;?") == 1
     child = spawn(home)
     child.expect(QUERY)
     until(child, has("enter save"), timeout=2)
@@ -475,7 +486,7 @@ def test_the_terminal_background_is_asked_once(home):
 
 # 이것을 실패시키는 것: Ctrl-L에 화면 전체를 다시 그리지 않는 것.
 def test_ctrl_l_draws_everything_again(home):
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     start = len(child.transcript.getvalue())
     child.send(b"\x0c")
@@ -528,7 +539,7 @@ def preview_row(child, rows=24, cols=80):
 # 이것을 실패시키는 것: 편집판 도중 창이 작아질 때 작은 화면으로 바꾸지 않는 것, 작은 동안 값 키를 받는 것, 59칸에서 내장 narrow 안내를 빼는 것,
 # `layout.use_last_column` 설정의 미리보기를 한 칸 좁게 배치하지 않는 것(오른쪽 끝이 잘림).
 def test_sizes_and_the_last_column(home):
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     child.setwinsize(10, 30)
     until(child, has("Too small"), 10, 30)
@@ -545,12 +556,12 @@ def test_sizes_and_the_last_column(home):
     finish(child)
     assert 'preset = "triangle"' in config(home).read_text()
     config(home).unlink()
-    child = spawn(home, cols=59)
+    child = spawn(home, cols=59, answer=DARK)
     opened(child, 24, 59)
     until(child, has("narrow layout under 60 columns"), 24, 59)
     child.send("q")
     finish(child)
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     plain = preview_row(child)
     child.send("q")
@@ -561,7 +572,7 @@ def test_sizes_and_the_last_column(home):
         d.chmod(0o700)
     (conf / "10-last.toml").write_text("[layout]\nuse_last_column = true\n")
     (conf / "10-last.toml").chmod(0o600)
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     assert preview_row(child) == plain
     child.send("q")
@@ -572,7 +583,7 @@ def test_sizes_and_the_last_column(home):
 # 그 신호로 끝나지 않는 것, 파일을 쓰는 것. INT는 시험하지 않는다: 작업 제어 없는 sh의 배경 작업은 INT를 무시한다.
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP])
 def test_an_outside_signal_puts_the_terminal_back(home, sig):
-    child = spawn(home, background=True)
+    child = spawn(home, background=True, answer=DARK)
     opened(child)
     pid = int(re.search(rb"BPID=(\d+)", child.transcript.getvalue()).group(1))
     os.kill(pid, sig)
@@ -695,7 +706,7 @@ def end_frame(home, rows=24, cols=80):
     """The bowl as `--no-motion` draws it: the end frame, from the start."""
     sub = home / "still"
     sub.mkdir(mode=0o700, exist_ok=True)
-    child = spawn(sub, "--no-motion", rows=rows, cols=cols)
+    child = spawn(sub, "--no-motion", rows=rows, cols=cols, answer=DARK)
     opened(child, rows, cols)
     shown = bowl(screen_of(child, rows, cols))
     child.send("q")
@@ -729,7 +740,7 @@ def bowls_per_frame(log, rows=24, cols=80):
 # 쌓여 그림이 일찍 끝남) 다 읽은 뒤 프레임마다의 그림을 본다.
 def test_the_opening_plays_and_then_stays_still(home):
     still = end_frame(home)
-    child = spawn(home)
+    child = spawn(home, answer=DARK)
     opened(child)
     first = len(child.transcript.getvalue())
     # Past its 4.4 s.
@@ -750,7 +761,7 @@ def test_the_opening_plays_and_then_stays_still(home):
 # 명령도 함), 넘긴 뒤에도 움직이는 것.
 def test_a_key_skips_the_opening_and_does_its_own_command(home):
     still = end_frame(home, cols=70)
-    child = spawn(home, cols=70)
+    child = spawn(home, cols=70, answer=DARK)
     opened(child, cols=70)
     child.send("s")
     shown = until(child, has("< pill >"), cols=70)
@@ -766,7 +777,7 @@ def test_a_key_skips_the_opening_and_does_its_own_command(home):
 def test_no_motion_and_no_color_draw_one_still_frame(home, how):
     still = end_frame(home)
     args, extra = ((how,), None) if how == "--no-motion" else ((), {"NO_COLOR": "1"})
-    child = spawn(home, *args, extra=extra)
+    child = spawn(home, *args, extra=extra, answer=DARK)
     opened(child)
     assert bowl(screen_of(child)) == still
     assert quiet(child, 1.2), "the still opening moved"
@@ -782,7 +793,7 @@ def test_no_motion_and_no_color_draw_one_still_frame(home, how):
 
 # 이것을 실패시키는 것: 그릇 줄이 없는 창(24줄 미만)에 그리는 것, 그때도 타이머로 깨어나 쓰는 것.
 def test_a_window_without_the_bowl_rows_has_no_opening(home):
-    child = spawn(home, rows=20)
+    child = spawn(home, rows=20, answer=DARK)
     opened(child, rows=20)
     display = screen_of(child, rows=20)
     assert display[2].startswith(" preview"), display[:4]
@@ -794,7 +805,7 @@ def test_a_window_without_the_bowl_rows_has_no_opening(home):
 # 이것을 실패시키는 것: 정지(SIGSTOP)와 재개 뒤에도 여는 그림을 이어 가는 것(설계: 끝 프레임으로 그림).
 def test_the_opening_ends_after_a_stop(home):
     still = end_frame(home)
-    child = spawn(home, background=True)
+    child = spawn(home, background=True, answer=DARK)
     opened(child)
     pid = int(re.search(rb"BPID=(\d+)", child.transcript.getvalue()).group(1))
     os.kill(pid, signal.SIGSTOP)
@@ -827,7 +838,7 @@ def test_the_bowl_takes_the_colors_of_the_mode(home):
         pyte.ByteStream(screen).feed(child.transcript.getvalue())
         return [screen.buffer[y][x].fg for y in range(1, 8) for x in range(80)
                 if screen.buffer[y][x].data.strip()]
-    child = spawn(home, "--no-motion", extra={"COLORTERM": "truecolor"})
+    child = spawn(home, "--no-motion", extra={"COLORTERM": "truecolor"}, answer=DARK)
     opened(child)
     dark = inks(child)
     # The colors row: auto (dark here), dark, light.
