@@ -769,27 +769,36 @@ fn a_completed_worker_is_reaped_before_publication() {
     assert!(reaped < publish, "{report:?}");
 }
 
-// 파이프를 닫은 뒤(EOF) 1 ms 지나서 끝나는 collector도 발행 전에 거둔다. 커널은 끝나는 프로세스의 fd를 먼저
-// 닫고 그 뒤에 좀비로 만들므로, EOF 직후 한 번만 보면 놓칠 수 있다. 이 시험은 그 틈을 1 ms로 벌린다. 이것을
-// 실패시키는 것: 이른 회수를 nonblocking 한 번으로 줄이는 것(EOF 때 아직 살아 있어 발행 뒤에 거둔다). 바쁜
-// runner에서 1 ms 잠이 5 ms 상한을 넘기면 회수가 발행 뒤가 되므로, 그 경우만 다시 돌린다.
+/// The early wait's bound, `REAP_WAIT_NS` in collector_supervisor.rs.
+const REAP_WAIT_NS: u64 = 5_000_000;
+
+// 파이프를 닫은 뒤(EOF) 1 ms 지나서 끝나는 collector를 감독은 기다린다. 커널은 끝나는 프로세스의 fd를 먼저 닫고 그
+// 뒤에 좀비로 만들므로, EOF 직후 한 번만 보면 놓친다. 이 시험은 그 틈을 1 ms로 벌린다. 5 ms 안에 끝나면 발행 전에
+// 거두고, 바쁜 runner에서 peer의 잠과 종료가 그보다 늦으면 감독은 상한을 다 기다린 뒤 발행한다(회수는 발행 뒤
+// 루프). 어느 쪽이든 회수가 발행 전이거나 발행이 Complete에서 5 ms 이상 뒤다. 이것은 제품 코드에서 늘 참이고,
+// macOS의 1 ms 잠과 종료가 부하 아래에서 5 ms를 넘는 것(CI macos-latest에서 세 번 연속)에 흔들리지 않는다.
+// 이것을 실패시키는 것: 이른 회수를 nonblocking 한 번으로 줄이는 것, 이른 회수를 지우는 것(둘 다 EOF 직후에
+// 발행하고 회수는 그 뒤가 된다). 감독 스레드가 EOF와 발행 사이에 5 ms 넘게 밀리면 그 변이도 통과할 수 있고, 반복
+// 로직은 reap_with 주입 시험이 결정적으로 고정한다.
 #[test]
-fn a_worker_that_exits_just_after_its_eof_is_reaped_before_publication() {
+fn a_worker_that_exits_just_after_its_eof_is_waited_for() {
     let _inherited_fds = commands::sys::test_inherited_fd_lock();
-    let (report, values, _) = retry_overrun(
-        OVERRUN_TRIES,
-        || run_peer_timed("complete-exit-late", true, GENEROUS),
-        |(report, _, _)| {
-            report.lifecycle.reaped.is_some()
-                && report.lifecycle.publish_started.is_some()
-                && report.lifecycle.reaped > report.lifecycle.publish_started
-        },
-    );
+    let (report, values, _) = run_peer_timed("complete-exit-late", true, GENEROUS);
     assert_eq!(report.reason, EndReason::Complete, "{report:?}");
     assert!(report.reaped && !report.kill_requested, "{report:?}");
     assert_eq!(values.len(), 1);
     let (reaped, publish) = reap_and_publish(&report);
-    assert!(reaped < publish, "{report:?}");
+    let completed = report.lifecycle.completed.expect("Complete was decoded");
+    let waited = publish.saturating_sub(completed);
+    eprintln!(
+        "early reap: {} ({waited} ns from Complete to publication)",
+        if reaped < publish {
+            "before publication"
+        } else {
+            "after publication"
+        }
+    );
+    assert!(reaped < publish || waited >= REAP_WAIT_NS, "{report:?}");
 }
 
 // EOF 뒤 500 ms 동안 끝나지 않는 collector를 기다리느라 발행이 늦어지지 않는다. 기다림은 5 ms까지이고, 그 뒤
