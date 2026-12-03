@@ -29,7 +29,7 @@ pub const ICONS: IconSet = IconSet::Unicode;
 pub const LINES: [LineLayout<'static>; 2] = [
     LineLayout {
         left: &["host", "dir", "git"],
-        right: &["status", "duration", "jobs", "venv", "time"],
+        right: &["status", "duration", "jobs", "venv"],
     },
     LineLayout {
         left: &["char"],
@@ -63,6 +63,7 @@ pub(crate) const SETUP: [(&str, u16, bool); 9] = [
     ("jobs", 500, false),
     ("host", 400, false),
     ("venv", 300, false),
+    // `time` stays a name a config may use, but nothing fills it yet, so no default layout lists it.
     ("time", 100, false),
 ];
 

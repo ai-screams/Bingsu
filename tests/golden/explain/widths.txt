@@ -8,7 +8,6 @@ line 1:
   hidden: host [no-value] (the segment sent no value)
   hidden: jobs [no-value] (the segment sent no value)
   hidden: status [no-value] (the segment sent no value)
-  hidden: time [no-value] (the segment sent no value)
   hidden: venv [no-value] (the segment sent no value)
 explain runs no command and collects no git or folder facts; a segment that needs them shows as no-value.
 == width 60 ==
@@ -21,7 +20,6 @@ line 1:
   hidden: host [no-value] (the segment sent no value)
   hidden: jobs [no-value] (the segment sent no value)
   hidden: status [no-value] (the segment sent no value)
-  hidden: time [no-value] (the segment sent no value)
   hidden: venv [no-value] (the segment sent no value)
 explain runs no command and collects no git or folder facts; a segment that needs them shows as no-value.
 == width 41 ==
@@ -34,7 +32,6 @@ line 1:
   hidden: host [no-value] (the segment sent no value)
   hidden: jobs [no-value] (the segment sent no value)
   hidden: status [no-value] (the segment sent no value)
-  hidden: time [no-value] (the segment sent no value)
   hidden: venv [no-value] (the segment sent no value)
 line 2:
   overflow step 1: shortened names

@@ -77,7 +77,6 @@ pub fn preview_line(preset: &str, i: &PreviewInput<'_>) -> Result<Vec<u8>, Defau
             &[("ms", FieldValue::Duration { ms: 2300 })],
         ),
     );
-    put("time", sample("time", b"12:34", &[]));
     let inputs = Inputs {
         catalog: BUILTIN,
         values: &values,
@@ -115,4 +114,31 @@ pub fn preview_line(preset: &str, i: &PreviewInput<'_>) -> Result<Vec<u8>, Defau
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::PRESETS;
+
+    // `time` has no value in the prompt, so the preview must not draw a clock for it.
+    // 이것을 실패시키는 것: 기본 배치에 `time`을 다시 올리면서 표본 `12:34`도 되살리는 것(둘이 함께일 때만 값이 나타남).
+    // 표본만 되살리면 그 값을 쓰는 배치가 없어 그려지지 않으므로 이 시험은 통과한다(무해). 설정에 `time`을 적은 경우는
+    // `preview_lines::a_configured_time_draws_nothing_in_the_preview_and_the_prompt`가 고정한다.
+    #[test]
+    fn no_preset_preview_draws_a_time() {
+        let i = PreviewInput {
+            pwd: b"/h/api",
+            home: Some(b"/h"),
+            width: 80,
+            icons: IconSet::Unicode,
+            depth: None,
+        };
+        for p in PRESETS {
+            let line = preview_line(p.name, &i).unwrap();
+            let text = core::str::from_utf8(&line).unwrap();
+            assert!(text.contains("2.3s"), "{}: {text}", p.name);
+            assert!(!text.contains("12:34"), "{}: {text}", p.name);
+        }
+    }
 }
