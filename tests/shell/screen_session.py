@@ -4,12 +4,17 @@ The model is pyte, which ignores the alternate screen; the subclass below
 adds the one thing the tests need from it. Rows, columns and cursor are
 zero-based."""
 import copy
+import re
 import time
 
 import pexpect
 import pyte
 
 ALTERNATE = 1049
+# 이것을 실패시키는 것: 이 거름을 빼는 것(Linux 컨테이너 fish 4.0.2에서 `test_input_space.py` 네 개가 실패했다:
+# pyte가 `CSI = 5 u`를 몰라 `5u`를 글자로 찍고 커서가 두 칸 밀림; macOS에서는 돌리지 않은 변이).
+KEYBOARD_PROTOCOL = re.compile(rb"\x1b\[[=<>][0-9;]*u")
+INCOMPLETE_CSI = re.compile(rb"\x1b(?:\[[0-9;<=>?]*)?$")
 
 
 class Screen(pyte.Screen):
@@ -74,8 +79,16 @@ class ScreenSession:
             except (pexpect.TIMEOUT, pexpect.EOF):
                 break
         data = self.session.log.getvalue()
-        self.stream.feed(data[self.fed:])
-        self.fed = len(data)
+        # The keyboard-protocol switches that fish 4.0 writes (`CSI = 5 u`)
+        # are not in pyte's table and would print as text; drop them, and keep
+        # an unfinished escape for the next read.
+        data = KEYBOARD_PROTOCOL.sub(b"", data)
+        end = len(data)
+        tail = INCOMPLETE_CSI.search(data)
+        if tail:
+            end = tail.start()
+        self.stream.feed(data[self.fed:end])
+        self.fed = end
 
     def lines(self) -> list[str]:
         """The rows as text, trailing blanks removed."""

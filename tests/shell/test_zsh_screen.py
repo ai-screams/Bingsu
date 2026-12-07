@@ -493,6 +493,6 @@ def test_prompt_inside_tmux(tmp_path):
         assert y < len(pane) and pane[y].lstrip().startswith(FAIL_CHAR), pane
         assert BLOCK_END in pane[y - 1] and pane[y - 1].endswith("1"), pane
         assert len(pane[y - 1]) == cols - 2, pane  # the digit, then the block's blank, then the empty last cell
-        assert x == len(pane[y]), (x, pane[y])
+        assert x == len(pane[y]) + 1, (x, pane[y])  # the blank after the marker's end shape: tmux trims it from the pane text
     finally:
         tmux(socket, "kill-server")
