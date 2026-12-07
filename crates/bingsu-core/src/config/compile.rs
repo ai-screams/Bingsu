@@ -230,10 +230,6 @@ fn end_shape(v: Option<&str>) -> Option<Cap> {
     }
 }
 
-/// The style options the config writes: the ends, the joint between
-/// blocks (`style.separator`: a shape is a separator glyph, `none` touching
-/// blocks, `caps` blocks with ends of their own), the gap, fill and frame. A
-/// value that is not one of the names stays unset (the check reports it).
 /// The keys `style_options` reads: a template draws in place of them.
 const STYLE_KEYS: [[&str; 2]; 6] = [
     ["style", "separator"],
@@ -244,6 +240,10 @@ const STYLE_KEYS: [[&str; 2]; 6] = [
     ["layout", "frame"],
 ];
 
+/// The style options the config writes: the ends, the joint between
+/// blocks (`style.separator`: a shape is a separator glyph, `none` touching
+/// blocks, `caps` blocks with ends of their own), the gap, fill and frame. A
+/// value that is not one of the names stays unset (the check reports it).
 fn style_options(r: &MTable) -> StyleOptions {
     let (separator, joining) = match s(r, &["style", "separator"]) {
         Some("none") => (None, Some(Joining::Adjacent)),
