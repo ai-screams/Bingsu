@@ -1075,6 +1075,64 @@ fn a_template_replaces_lines_and_says_so() {
     );
 }
 
+// N501 blames what the user wrote: under the built-in `narrow` template it points at the style key (not the
+// preset), and for a template of the user's own it points at that template.
+// 이것을 실패시키는 것: 내장 `narrow` 템플릿 때문에 난 알림이 `preset` 값을 가리키는 것(쓰지 않은 키가 아니라 쓴 키를 가리켜야 함),
+// 사용자가 쓴 템플릿인데도 스타일 키를 가리키는 것(출처가 내장인지 보는 조건을 빼는 것).
+#[test]
+fn n501_points_at_the_keys_the_user_wrote() {
+    let places = |src: &str| {
+        let r = read(src, &[]);
+        let mut v: Vec<_> = r
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == codes::TEMPLATE_REPLACES_STYLE)
+            .map(|d| {
+                let Place::Source { id, span } = d.at else {
+                    panic!("{:?}", d.at)
+                };
+                (id.0, span.start as usize)
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let gap = "[style]\npreset = \"pill\"\ngap = true\n";
+    assert_eq!(places(gap), [(1, gap.find("true").unwrap())]);
+    let fill = "[style]\npreset = \"pill\"\n[layout]\nfill = \"dot\"\n";
+    assert_eq!(places(fill), [(1, fill.find("\"dot\"").unwrap())]);
+    // A template of the user's own draws instead of the keys at every width (its place), and the built-in
+    // `narrow` template does under 60 columns (the key's place).
+    let own = "[style]\npreset = \"pill\"\ngap = true\ntemplate = \"{dir}{@nl}{char}\"\n";
+    assert_eq!(
+        places(own),
+        [
+            (1, own.find("true").unwrap()),
+            (1, own.find("\"{dir}").unwrap())
+        ]
+    );
+}
+
+// The fix of N501 promises two things: turning the built-in `narrow` layout off lets the style keys draw at every
+// width (the note goes), and a template the user wrote keeps drawing instead of them (the note stays).
+// 이것을 실패시키는 것: 템플릿이 없는 생성 레이아웃에도 N501을 내는 것(`narrow`를 꺼도 알림이 남음),
+// 사용자가 쓴 템플릿에 대한 알림을 내장 `narrow` 템플릿일 때만 내는 것(`narrow`를 끄면 사용자 템플릿 알림이 사라짐).
+#[test]
+fn turning_narrow_off_clears_n501_only_when_no_template_of_the_user_draws() {
+    let n501 = |src: &str| {
+        codes_of(&read(src, &[]))
+            .iter()
+            .filter(|c| **c == codes::TEMPLATE_REPLACES_STYLE)
+            .count()
+    };
+    let style = "[style]\npreset = \"pill\"\ngap = true\n";
+    let off = "[layout.when.narrow]\nenabled = false\n";
+    let own = "template = \"{dir}{@nl}{char}\"\n";
+    assert_eq!(n501(style), 1);
+    assert_eq!(n501(&[style, off].concat()), 0);
+    assert_eq!(n501(&[style, own, off].concat()), 1);
+}
+
 /// One N504: its band, widths and lines arguments, and its place.
 type BandNote<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>, Place);
 

@@ -221,7 +221,8 @@ apimain                                               12.1s
 These keys are read under `[style]` only, not under `[layout.when.NAME.style]`. They lay over a band's own preset as
 well, so a band with `preset = "triangle"` under `separator = "caps"` at the top draws a mix of the two. A band's
 template replaces them like any template: the built-in `narrow` band draws its own template under 60 columns, and
-`bingsu config check` notes that (N501) when you write one of these keys.
+`bingsu config check` notes that (N501) when you write one of these keys, at the key you wrote. To draw your style
+under 60 columns too, turn the band off in your own config file with `[layout.when.narrow]` and `enabled = false`.
 
 In the `unicode` and `ascii` icon sets `triangle`, `round` and `slant` all draw as `◂` and `▸` (`<` and `>` in
 `ascii`), so `pill` and `diamond`, or `triangle` and `slant`, look the same there; `flat` is a blank cell on the
