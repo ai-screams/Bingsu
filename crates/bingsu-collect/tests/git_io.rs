@@ -795,9 +795,9 @@ fn every_git_source_is_ambient_checked() {
     assert_eq!(listed, on_disk);
 }
 
-// 이것을 실패시키는 것: 부모 파일에서 시험 모듈 선언의 `#[cfg(test)]`를 빼는 것(policy/tests.rs 변이로 확인; io.rs에서는
-// 빼면 빌드가 먼저 깨진다), `#[cfg(test)]`와 `#[path]` 선언 사이에 속성이 아닌 줄(주석 한 줄, 다른 항목)을
-// 끼우는 것(io.rs 변이로 확인: 주석 한 줄을 끼웠다). 빈 줄과 다른 속성 줄은 건너뛰므로 실패시키지 않는다.
+// 이것을 실패시키는 것: 부모 파일에서 시험 모듈 선언의 `#[cfg(test)]`를 빼는 것, 같은 파일의 `#[path]` 선언을
+// 한 번 더 두는 것(둘 다 policy.rs 변이로 확인; io.rs에서 같은 변이를 하면 빌드가 먼저 깨진다).
+// `#[cfg(test)]`와 `#[path]` 사이의 빈 줄, 주석 줄, 다른 속성 줄은 건너뛰므로 실패시키지 않는다.
 #[test]
 fn exempt_test_modules_are_declared_under_cfg_test() {
     let parents = [
@@ -816,21 +816,26 @@ fn exempt_test_modules_are_declared_under_cfg_test() {
     }
 }
 
-// 부모는 `#[cfg(test)]` / `#[path = "<file>"]` / `mod …;` 순서로 선언한다. `#[path]` 줄 위에서 빈 줄과
-// 다른 속성 줄을 건너뛰고 처음 만나는 줄이 `#[cfg(test)]`여야 하고, `#[path]` 아래에는 `mod` 선언이 있어야 한다.
+// 부모는 `#[cfg(test)]` / `#[path = "<file>"]` / `mod …;` 순서로 선언한다. `#[path]` 줄이 정확히 하나여야 하고,
+// 그 위에서 빈 줄·주석 줄·다른 속성 줄을 건너뛰고 처음 만나는 줄이 `#[cfg(test)]`여야 하며, 아래에서는 `mod` 선언이 있어야 한다.
 fn declared_under_cfg_test(parent: &str, file: &str) -> bool {
     let lines: Vec<&str> = parent.lines().map(str::trim).collect();
     let attr = format!("#[path = \"{file}\"]");
-    let Some(at) = lines.iter().position(|l| *l == attr) else {
+    let found: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| **l == attr)
+        .map(|(i, _)| i)
+        .collect();
+    let &[at] = found.as_slice() else {
         return false;
     };
-    let above = lines[..at]
-        .iter()
-        .rev()
-        .find(|l| !l.is_empty() && (!l.starts_with("#[") || **l == "#[cfg(test)]"));
+    let above = lines[..at].iter().rev().find(|l| {
+        !l.is_empty() && !l.starts_with("//") && (!l.starts_with("#[") || **l == "#[cfg(test)]")
+    });
     let below = lines[at + 1..]
         .iter()
-        .find(|l| !l.is_empty() && !l.starts_with("#["));
+        .find(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with("#["));
     above == Some(&"#[cfg(test)]") && below.is_some_and(|l| l.contains("mod ") && l.ends_with(';'))
 }
 
