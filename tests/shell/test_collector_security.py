@@ -1576,7 +1576,7 @@ def _assert_rust_row(row, test, source, ci, *, read):
     path, name, base, target = test
     platforms = row_platforms(row)
     attributes = rust_test_attributes(row, source, path, base, platforms)
-    ignored, in_cell = _rust_ignore_allowed(row, test, attributes)
+    ignored, in_cell = _checked_rust_ignore(row, test, attributes)
     crate = path.split("/")[1]
     if target is None:
         cargo_target, selection, module = _historical_rust_selection(row, test, crate, read)
@@ -1606,16 +1606,16 @@ def _assert_rust_row(row, test, source, ci, *, read):
                         for c in run_commands(run_step)))
         return run in runnable
 
-    evidence, rust_hits = _rust_pass_pairs(row, ci, module + base, runs_test)
     release = row.get("gate") in ci.release_gates
+    evidence, rust_hits = _rust_pass_pairs(row, ci, module + base, runs_test, release)
     assert_platform_evidence(row, evidence, "no asserted CI Rust pass" + (" in release cells" if release else ""))
     if release:
         assert_release_cells(row, rust_hits)
 
 
-def _rust_ignore_allowed(row, test, attributes):
-    """Whether the row's test is ignored, and whether it is a cgroup cell
-    test; an ignored test that is neither a cell test nor the SEC-ROOT root
+def _checked_rust_ignore(row, test, attributes):
+    """Assert the row's test may be ignored, and return whether it is ignored
+    and whether it is a cgroup cell test; an ignored test that is neither a cell test nor the SEC-ROOT root
     fixture fails here."""
     ignored = any(re.match(r"\s*ignore\b", attr) for attr in attributes)
     # A cgroup cell test runs only in the cell job, ignored elsewhere.
@@ -1628,14 +1628,14 @@ def _rust_ignore_allowed(row, test, attributes):
     return ignored, in_cell
 
 
-def _rust_pass_pairs(row, ci, libtest, runs_test):
+def _rust_pass_pairs(row, ci, libtest, runs_test, release):
     """The evidence that `libtest` (`module::path::fn`) passed: each CI step
     that greps its `... ok` line, paired with a run in the same job whose
     `tee` wrote the log it reads, on platforms the row allows and with
     `runs_test(run_step, run)` true. Returns those pairs and, for a release
     gate row, the cells of every pair that runs in release cells alone,
-    counted before `runs_test` is asked."""
-    release = row.get("gate") in ci.release_gates
+    counted before `runs_test` is asked. `release` is whether the row's gate
+    is a release gate."""
     label = "test " + libtest + " ... ok"
     evidence, hits = [], []
     for step, grep in ci.commands:
