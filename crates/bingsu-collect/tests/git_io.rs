@@ -652,6 +652,51 @@ fn git_io_meter_restores_counters_on_unwind_and_deadline() {
     assert!(!entered.get());
 }
 
+/// Every `src/git` file that touches the repository only through bytes the
+/// caller handed over: none may name an ambient file, environment, process or
+/// path constructor. `every_git_source_is_ambient_checked` keeps this list
+/// and `AMBIENT_EXEMPT` equal to the files on disk.
+const AMBIENT_CHECKED: [(&str, &str); 16] = [
+    ("mod.rs", include_str!("../src/git/mod.rs")),
+    ("io.rs", include_str!("../src/git/io.rs")),
+    ("config.rs", include_str!("../src/git/config.rs")),
+    ("refs.rs", include_str!("../src/git/refs.rs")),
+    ("index.rs", include_str!("../src/git/index.rs")),
+    ("objects.rs", include_str!("../src/git/objects.rs")),
+    ("policy.rs", include_str!("../src/git/policy.rs")),
+    ("worktree.rs", include_str!("../src/git/worktree.rs")),
+    ("stage_b.rs", include_str!("../src/git/stage_b.rs")),
+    ("untracked.rs", include_str!("../src/git/untracked.rs")),
+    ("preflight.rs", include_str!("../src/git/preflight.rs")),
+    ("stage_a.rs", include_str!("../src/git/stage_a.rs")),
+    ("stage_c.rs", include_str!("../src/git/stage_c.rs")),
+    ("stage_d.rs", include_str!("../src/git/stage_d.rs")),
+    (
+        "status_tracked.rs",
+        include_str!("../src/git/status_tracked.rs"),
+    ),
+    (
+        "policy/pattern_caps.rs",
+        include_str!("../src/git/policy/pattern_caps.rs"),
+    ),
+];
+
+/// Files left out of the scan, each with the reason read from its source.
+const AMBIENT_EXEMPT: [(&str, &str); 3] = [
+    (
+        "discover.rs",
+        "fixed-marker discovery: opens the working folder and the git folders through safe_read::acquire and select_metadata, which is the capability the other files then use",
+    ),
+    (
+        "io_test_support.rs",
+        "test only (`#[cfg(test)]` module of io.rs): builds a RepoIo over the current folder with std::env and safe_read::acquire",
+    ),
+    (
+        "policy/tests.rs",
+        "test only (`#[cfg(test)]` module of policy.rs)",
+    ),
+];
+
 // 이것을 실패시키는 것: bytes 경계에 ambient 파일/환경/process 또는 path 생성자를 추가하는 것.
 #[test]
 fn gix_io_has_no_ambient_path_escape() {
@@ -661,20 +706,7 @@ fn gix_io_has_no_ambient_path_escape() {
     }
     run_io_detector();
 
-    let files = [
-        include_str!("../src/git/mod.rs"),
-        include_str!("../src/git/io.rs"),
-        include_str!("../src/git/config.rs"),
-        include_str!("../src/git/refs.rs"),
-        include_str!("../src/git/index.rs"),
-        include_str!("../src/git/objects.rs"),
-        include_str!("../src/git/policy.rs"),
-        include_str!("../src/git/worktree.rs"),
-        include_str!("../src/git/stage_b.rs"),
-        include_str!("../src/git/untracked.rs"),
-        include_str!("../src/git/policy/pattern_caps.rs"),
-    ];
-    for source in files {
+    for (name, source) in AMBIENT_CHECKED {
         for forbidden in [
             "std::fs",
             "std::env",
@@ -705,21 +737,62 @@ fn gix_io_has_no_ambient_path_escape() {
             "select_metadata",
             "safe_read::acquire",
         ] {
-            assert!(!source.contains(forbidden), "ambient API {forbidden}");
+            assert!(
+                !source.contains(forbidden),
+                "{name}: ambient API {forbidden}"
+            );
         }
     }
+    let checked = |name: &str| {
+        AMBIENT_CHECKED
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("{name} is not in AMBIENT_CHECKED"))
+            .1
+    };
     assert_eq!(
-        files[2]
+        checked("config.rs")
             .matches("gix_config::File::from_bytes_no_includes(")
             .count(),
         1
     );
     assert_eq!(
-        files[3]
+        checked("refs.rs")
             .matches("gix_ref::packed::Buffer::from_bytes(")
             .count(),
         1
     );
+}
+
+// 이것을 실패시키는 것: src/git에 새 파일을 더하고 AMBIENT_CHECKED에도 AMBIENT_EXEMPT(이유 포함)에도 넣지 않는 것,
+// 목록의 파일을 지우거나 옮기고 목록을 두는 것, 한 파일을 두 목록에 넣는 것.
+#[test]
+fn every_git_source_is_ambient_checked() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/git");
+    let mut on_disk = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let rel = path.strip_prefix(&root).unwrap();
+                on_disk.push(rel.to_str().unwrap().replace('\\', "/"));
+            }
+        }
+    }
+    on_disk.sort();
+    let mut listed: Vec<String> = AMBIENT_CHECKED
+        .iter()
+        .map(|(n, _)| (*n).to_owned())
+        .chain(AMBIENT_EXEMPT.iter().map(|(n, why)| {
+            assert!(!why.is_empty(), "{n} has no reason");
+            (*n).to_owned()
+        }))
+        .collect();
+    listed.sort();
+    assert_eq!(listed, on_disk);
 }
 
 // 이것을 실패시키는 것: 실제 parser 대신 빈 결과를 재거나 I/O를 반복 없이 재사용하는 것.
