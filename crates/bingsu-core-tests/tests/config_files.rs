@@ -36,7 +36,7 @@ fn duration_corpus_is_shared() {
 }
 
 /// The prompt path stays independent of config parsing and checking.
-const PROMPT_PATH: [(&str, &str); 10] = [
+const PROMPT_PATH: &[(&str, &str)] = &[
     (
         "default_theme.rs",
         include_str!("../../bingsu-core/src/default_theme.rs"),
@@ -74,7 +74,7 @@ const PROMPT_PATH: [(&str, &str); 10] = [
 // 위 검사 밖에 놓인다), 목록의 파일을 지우거나 옮기고 목록을 두는 것.
 // 시험 코드(`tests.rs`)는 프롬프트 경로가 아니다.
 #[test]
-fn every_layout_file_is_on_the_prompt_path() {
+fn every_prompt_source_is_on_the_prompt_path() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bingsu-core/src");
     let mut missing = Vec::new();
     let mut on_disk = Vec::new();
@@ -94,17 +94,20 @@ fn every_layout_file_is_on_the_prompt_path() {
                         .to_str()
                         .unwrap()
                         .replace('\\', "/");
-                    if !PROMPT_PATH.iter().any(|(listed, _)| *listed == rel) {
-                        missing.push(rel.clone());
+                    // Only listed files are kept, so an unlisted one moves into `missing`
+                    // once and `rel` never needs a clone.
+                    if PROMPT_PATH.iter().any(|(listed, _)| *listed == rel) {
+                        on_disk.push(rel);
+                    } else {
+                        missing.push(rel);
                     }
-                    on_disk.push(rel);
                 }
             }
         }
     }
     assert!(missing.is_empty(), "not on PROMPT_PATH: {missing:?}");
     // A listed layout/ or front/ file that moved away would leave a stale name.
-    for (listed, _) in PROMPT_PATH {
+    for &(listed, _) in PROMPT_PATH {
         if listed.starts_with("layout/") || listed.starts_with("front/") {
             assert!(on_disk.iter().any(|d| d == listed), "{listed} is gone");
         }
@@ -120,7 +123,7 @@ fn every_layout_file_is_on_the_prompt_path() {
 // config::check import 하나, 또는 그 파일의 면제 줄 삭제로 확인).
 #[test]
 fn the_prompt_path_never_reads_config() {
-    for (name, text) in PROMPT_PATH {
+    for &(name, text) in PROMPT_PATH {
         let text = match name {
             "front.rs" => text.replace("use crate::config::compile::CompiledConfig;", ""),
             "front/staged.rs" => {

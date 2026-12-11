@@ -656,7 +656,7 @@ fn git_io_meter_restores_counters_on_unwind_and_deadline() {
 /// caller handed over: none may name an ambient file, environment, process or
 /// path constructor. `every_git_source_is_ambient_checked` keeps this list
 /// and `AMBIENT_EXEMPT` equal to the files on disk.
-const AMBIENT_CHECKED: [(&str, &str); 16] = [
+const AMBIENT_CHECKED: &[(&str, &str)] = &[
     ("mod.rs", include_str!("../src/git/mod.rs")),
     ("io.rs", include_str!("../src/git/io.rs")),
     ("config.rs", include_str!("../src/git/config.rs")),
@@ -682,7 +682,7 @@ const AMBIENT_CHECKED: [(&str, &str); 16] = [
 ];
 
 /// Files left out of the scan, each with the reason read from its source.
-const AMBIENT_EXEMPT: [(&str, &str); 3] = [
+const AMBIENT_EXEMPT: &[(&str, &str)] = &[
     (
         "discover.rs",
         "fixed-marker discovery: opens the working folder and the git folders through safe_read::acquire and select_metadata, which is the capability the other files then use",
@@ -706,7 +706,7 @@ fn gix_io_has_no_ambient_path_escape() {
     }
     run_io_detector();
 
-    for (name, source) in AMBIENT_CHECKED {
+    for &(name, source) in AMBIENT_CHECKED {
         for forbidden in [
             "std::fs",
             "std::env",
