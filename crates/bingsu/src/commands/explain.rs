@@ -280,40 +280,89 @@ const EXEC_NOT_SHOWN: &str =
     "not shown for --config; the file is not trusted, so no executable is looked up";
 const FOOTER: &str = "explain runs no command and collects no git or folder facts; a segment that needs them shows as no-value.";
 
+/// A failure in the mode the caller asked for: the JSON failure document, or
+/// `human` on stderr; the exit code is `code`, or `EXIT_FAILED` when the JSON
+/// document cannot be written (`fail_json`).
+fn fail(json: bool, json_text: &str, human: &str, code: u8) -> ExitCode {
+    if json {
+        return fail_json("explain", json_text, code);
+    }
+    eprintln!("{human}");
+    ctx::code(code)
+}
+
+/// The settings report of the files (or of the `--config` file, with the
+/// path to show for it).
+fn load_report(
+    a: &Args,
+    user: &User,
+    env: &TrustedEnv,
+) -> Result<(ConfigReport, Option<String>), ExitCode> {
+    match &a.config {
+        Some(p) => match report_of_file(p) {
+            Ok(r) => Ok((r, Some(ctx::show(std::path::Path::new(p))))),
+            Err(e) => Err(fail(
+                a.json,
+                &e,
+                &format!("bingsu explain: {e}"),
+                EXIT_FAILED,
+            )),
+        },
+        None => match inspect_config(user, env) {
+            Ok(i) => Ok((i.report, None)),
+            Err((text, code)) => Err(fail(a.json, &text, &text, code)),
+        },
+    }
+}
+
+/// The failure when no settings can be shown: the errors of the files.
+fn report_errors(
+    json: bool,
+    report: &ConfigReport,
+    errors: &[bingsu_core::diag::Diagnostic],
+) -> ExitCode {
+    let catalog = Catalog(&report.files);
+    if json {
+        let doc = bingsu_core::diag_json::failure("explain", errors, &catalog, None);
+        // The exit code is the text mode's, whether or not the write worked.
+        let _ = ctx::print(&doc);
+        return ctx::code(EXIT_FAILED);
+    }
+    for d in errors {
+        eprintln!("{}", render_human(d, &catalog));
+    }
+    eprintln!("bingsu explain: the settings have errors; fix them first (bingsu config check)");
+    ctx::code(EXIT_FAILED)
+}
+
+/// The position of the named segment in the catalog, `None` when none is
+/// named; a name the settings do not have is a usage error.
+fn segment_position(ids: &[&str], named: Option<&str>) -> Result<Option<usize>, ExitCode> {
+    let Some(s) = named else {
+        return Ok(None);
+    };
+    if let Some(i) = ids.iter().position(|i| *i == s) {
+        return Ok(Some(i));
+    }
+    eprintln!(
+        "bingsu explain: there is no segment `{}` in these settings",
+        bingsu_core::sanitize::sanitize(s.as_bytes())
+    );
+    Err(ctx::code(EXIT_USAGE))
+}
+
 pub fn run(args: &[OsString]) -> ExitCode {
     let Some(a) = parse(args) else {
         eprintln!("{}", super::usage::line(&["explain"]));
         return ctx::code(EXIT_USAGE);
     };
     let Some(user) = User::current() else {
-        if a.json {
-            return fail_json("explain", en(MsgId::NoHome), EXIT_FAILED);
-        }
-        eprintln!("{}", en(MsgId::NoHome));
-        return ctx::code(EXIT_FAILED);
+        return fail(a.json, en(MsgId::NoHome), en(MsgId::NoHome), EXIT_FAILED);
     };
     let env = TrustedEnv::capture();
-    let (report, source) = match &a.config {
-        Some(p) => match report_of_file(p) {
-            Ok(r) => (r, Some(ctx::show(std::path::Path::new(p)))),
-            Err(e) => {
-                if a.json {
-                    return fail_json("explain", &e, EXIT_FAILED);
-                }
-                eprintln!("bingsu explain: {e}");
-                return ctx::code(EXIT_FAILED);
-            }
-        },
-        None => match inspect_config(&user, &env) {
-            Ok(i) => (i.report, None),
-            Err((text, code)) => {
-                if a.json {
-                    return fail_json("explain", &text, code);
-                }
-                eprintln!("{text}");
-                return ctx::code(code);
-            }
-        },
+    let (report, source) = match load_report(&a, &user, &env) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
     };
     // The prompt draws with the published snapshot, not with the files: use
     // it when there is one, and say so when the files have moved on.
@@ -328,41 +377,17 @@ pub fn run(args: &[OsString]) -> ExitCode {
         .filter(|d| d.severity() == Severity::Error)
         .cloned()
         .collect();
-    let fail_with_errors = || {
-        let catalog = Catalog(&report.files);
-        if a.json {
-            let doc = bingsu_core::diag_json::failure("explain", &errors, &catalog, None);
-            // The exit code is the text mode's, whether or not the write worked.
-            let _ = ctx::print(&doc);
-            return ctx::code(EXIT_FAILED);
-        }
-        for d in &errors {
-            eprintln!("{}", render_human(d, &catalog));
-        }
-        eprintln!("bingsu explain: the settings have errors; fix them first (bingsu config check)");
-        ctx::code(EXIT_FAILED)
-    };
     let Some((compiled, basis)) = choose_basis(
         a.config.is_some(),
-        &report.snapshot,
-        &published,
+        report.snapshot.as_ref(),
+        published.as_ref(),
         !errors.is_empty(),
     ) else {
-        return fail_with_errors();
+        return report_errors(a.json, &report, &errors);
     };
-    let ids = segment_ids(compiled);
-    let only = match &a.segment {
-        Some(s) => match ids.iter().position(|i| i == s) {
-            Some(i) => Some(i),
-            None => {
-                eprintln!(
-                    "bingsu explain: there is no segment `{}` in these settings",
-                    bingsu_core::sanitize::sanitize(s.as_bytes())
-                );
-                return ctx::code(EXIT_USAGE);
-            }
-        },
-        None => None,
+    let only = match segment_position(&segment_ids(compiled), a.segment.as_deref()) {
+        Ok(only) => only,
+        Err(code) => return code,
     };
     let (width, width_source) = stdout_width(a.width, TrustedEnv::terminal().0.as_deref());
     let pwd = std::env::current_dir()
@@ -425,12 +450,12 @@ pub fn run(args: &[OsString]) -> ExitCode {
 /// report kept a snapshot of its own.
 fn choose_basis<'a>(
     from_config: bool,
-    snapshot: &'a Option<CompiledConfig>,
-    published: &'a Option<CompiledConfig>,
+    snapshot: Option<&'a CompiledConfig>,
+    published: Option<&'a CompiledConfig>,
     has_errors: bool,
 ) -> Option<(&'a CompiledConfig, Basis)> {
     match (snapshot, published) {
-        _ if from_config => snapshot.as_ref().map(|c| (c, Basis::File)),
+        _ if from_config => snapshot.map(|c| (c, Basis::File)),
         (_, Some(p)) if has_errors => Some((p, Basis::PublishedFilesInvalid)),
         (Some(fresh), Some(p)) if p == fresh => Some((p, Basis::Published)),
         (Some(_), Some(p)) => Some((p, Basis::PublishedFilesChanged)),
