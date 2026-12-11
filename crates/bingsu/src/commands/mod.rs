@@ -1,9 +1,8 @@
 //! Every command but `prompt`. `main` hands over the arguments that
 //! `prompt::dispatch` gave back; `init` and `messages` are private here, so
 //! neither `main` nor the prompt adapter can name them. `sys` is `pub(crate)`
-//! only for the tests of the prompt files (`sys::test_inherited_fd_lock`,
-//! `sys::current_uid`): no code outside `commands` that is not a test names it
-//! (the crate builds with `sys` private).
+//! because the tests of the prompt files and of the relay call
+//! `sys::test_inherited_fd_lock`, `sys::current_uid` and the test helpers.
 use crate::prompt::NonPromptArgs;
 use std::process::ExitCode;
 
