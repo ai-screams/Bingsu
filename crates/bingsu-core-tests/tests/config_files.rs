@@ -36,7 +36,7 @@ fn duration_corpus_is_shared() {
 }
 
 /// The prompt path stays independent of config parsing and checking.
-const PROMPT_PATH: [(&str, &str); 9] = [
+const PROMPT_PATH: [(&str, &str); 10] = [
     (
         "default_theme.rs",
         include_str!("../../bingsu-core/src/default_theme.rs"),
@@ -53,6 +53,10 @@ const PROMPT_PATH: [(&str, &str); 9] = [
     ),
     ("front.rs", include_str!("../../bingsu-core/src/front.rs")),
     (
+        "front/output.rs",
+        include_str!("../../bingsu-core/src/front/output.rs"),
+    ),
+    (
         "front/staged.rs",
         include_str!("../../bingsu-core/src/front/staged.rs"),
     ),
@@ -66,25 +70,45 @@ const PROMPT_PATH: [(&str, &str); 9] = [
     ),
 ];
 
-// 이것을 실패시키는 것: layout/ 아래에 새 파일을 만들고 PROMPT_PATH에 더하지 않는 것(그 파일은 위 검사 밖에 놓인다).
-// `tests.rs`는 시험 코드라 프롬프트 경로가 아니다.
-// 이 시험은 평평한 디렉터리만 훑는다. layout/ 아래 하위 폴더가 생기면 재귀로 넓힌다.
+// 이것을 실패시키는 것: layout/ 또는 front/ 아래(하위 폴더 포함)에 새 파일을 만들고 PROMPT_PATH에 더하지 않는 것(그 파일은
+// 위 검사 밖에 놓인다), 목록의 파일을 지우거나 옮기고 목록을 두는 것.
+// 시험 코드(`tests.rs`)는 프롬프트 경로가 아니다.
 #[test]
 fn every_layout_file_is_on_the_prompt_path() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bingsu-core/src/layout");
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bingsu-core/src");
     let mut missing = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        if name.ends_with(".rs")
-            && name != "tests.rs"
-            && !PROMPT_PATH
-                .iter()
-                .any(|(listed, _)| *listed == format!("layout/{name}"))
-        {
-            missing.push(name);
+    let mut on_disk = Vec::new();
+    for top in ["layout", "front"] {
+        let mut stack = vec![src.join(top)];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs")
+                    && path.file_name().is_some_and(|n| n != "tests.rs")
+                {
+                    let rel = path
+                        .strip_prefix(&src)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .replace('\\', "/");
+                    if !PROMPT_PATH.iter().any(|(listed, _)| *listed == rel) {
+                        missing.push(rel.clone());
+                    }
+                    on_disk.push(rel);
+                }
+            }
         }
     }
     assert!(missing.is_empty(), "not on PROMPT_PATH: {missing:?}");
+    // A listed layout/ or front/ file that moved away would leave a stale name.
+    for (listed, _) in PROMPT_PATH {
+        if listed.starts_with("layout/") || listed.starts_with("front/") {
+            assert!(on_disk.iter().any(|d| d == listed), "{listed} is gone");
+        }
+    }
 }
 
 // 매 프롬프트는 설정을 파싱하지 않는다: 앞단은 컴파일된 snapshot만 읽는다(N4). 파서·합치기·검사는
