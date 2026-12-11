@@ -45,7 +45,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_RUST: "1.100.0"
+  RELEASE_RUST: "1.100.1"
   TARGETS: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,aarch64-apple-darwin
 
 jobs:
