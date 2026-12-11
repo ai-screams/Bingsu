@@ -876,6 +876,14 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends strace
           strace --version
+      # The Lint job runs on Linux only; this brings the macOS-only branches
+      # (bulk.rs, the macOS worktree and safe_read code) under the same lint.
+      # 이것을 실패시키는 것: macOS 전용 갈래에 clippy 경고를 남기는 것.
+      - if: runner.os == 'macOS'
+        name: Clippy on macOS
+        run: |
+          rustup component add clippy
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The runners are not in a container, so clone3 must reach the kernel
       # (EINVAL) without the stub's filter; the clone3 test fails otherwise.
       # They also run as a non-root user, so the tests that skip as root must
