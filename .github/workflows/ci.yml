@@ -1055,7 +1055,7 @@ jobs:
           node scripts/check_snapshot_wasm.mjs target/wasm32-unknown-unknown/debug/examples/snapshot_fixture.wasm "$RUNNER_TEMP/snapshot-native.bin"
 
   # src/ucd.rs must be exactly what the generator makes from the Unicode
-  # 17.0.0 files committed under tools/gen-ucd-tables/data (sha256 checked
+  # 18.0.0 files committed under tools/gen-ucd-tables/data (sha256 checked
   # inside gen.py). No network: unicode.org is only used by fetch.sh when the
   # version is raised.
   ucd:

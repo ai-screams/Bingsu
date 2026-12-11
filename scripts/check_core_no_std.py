@@ -47,7 +47,7 @@ CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 CORE_GRAPH = {
     ("bingsu-core", "0.1.0-rc.2", "crates/bingsu-core/Cargo.toml"): ((), ("lib",)),
     ("libm", "0.2.16", CRATES_IO): ((), ("custom-build", "lib")),
-    ("unicode-segmentation", "1.13.3", CRATES_IO): ((), ("lib",)),
+    ("unicode-segmentation", "1.14.0", CRATES_IO): ((), ("lib",)),
     # TOML for the config model (M3a S1): `parse` without `std`. Its nesting
     # caps rely on the `unbounded` feature staying off; this pin keeps it so.
     ("toml", "1.2.2+spec-1.1.0", CRATES_IO): (("parse",), ("lib",)),
