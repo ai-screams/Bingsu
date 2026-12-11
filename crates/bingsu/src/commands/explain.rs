@@ -342,18 +342,13 @@ pub fn run(args: &[OsString]) -> ExitCode {
         eprintln!("bingsu explain: the settings have errors; fix them first (bingsu config check)");
         ctx::code(EXIT_FAILED)
     };
-    // With errors in the files the prompt keeps drawing the last good
-    // settings, whether or not the report kept a snapshot of its own.
-    let (compiled, basis) = match (&report.snapshot, &published) {
-        _ if a.config.is_some() => match &report.snapshot {
-            Some(c) => (c, Basis::File),
-            None => return fail_with_errors(),
-        },
-        (_, Some(p)) if !errors.is_empty() => (p, Basis::PublishedFilesInvalid),
-        (Some(fresh), Some(p)) if p == fresh => (p, Basis::Published),
-        (Some(_), Some(p)) => (p, Basis::PublishedFilesChanged),
-        (Some(fresh), None) => (fresh, Basis::FilesOnly),
-        (None, _) => return fail_with_errors(),
+    let Some((compiled, basis)) = choose_basis(
+        a.config.is_some(),
+        &report.snapshot,
+        &published,
+        !errors.is_empty(),
+    ) else {
+        return fail_with_errors();
     };
     let ids = segment_ids(compiled);
     let only = match &a.segment {
@@ -397,59 +392,86 @@ pub fn run(args: &[OsString]) -> ExitCode {
     } else {
         Vec::new()
     };
+    let doc = Doc {
+        compiled,
+        report: &report,
+        errors: &errors,
+        log: &log,
+        width,
+        width_source,
+        basis,
+        source: source.as_deref(),
+        only,
+        segment: a.segment.as_deref(),
+        wants_units,
+        from_config,
+        found: &found,
+    };
     let text_out = if a.json {
-        explain_json(&Doc {
-            compiled,
-            report: &report,
-            errors: &errors,
-            log: &log,
-            width,
-            width_source,
-            basis,
-            source: source.as_deref(),
-            only,
-            segment: a.segment.as_deref(),
-            wants_units,
-            from_config,
-            found: &found,
-        })
+        explain_json(&doc)
     } else {
-        let mut out = match &source {
-            Some(f) => format!("settings: {f} (only that file)\n"),
-            None => "settings: the ones `bingsu config path` lists\n".to_owned(),
-        };
-        if let Some(b) = basis.line() {
-            out.push_str(b);
-        }
-        let note = width_note(width_source);
-        let body = text(compiled, &log, width, only);
-        // `width: N cells` carries where N came from.
-        out.push_str(&body.replacen(" cells\n", &format!(" cells{note}\n"), 1));
-        let catalog = Catalog(&report.files);
-        for d in &errors {
-            out.push_str(&render_human(d, &catalog));
-            out.push_str("\n\n");
-        }
-        if wants_units {
-            if from_config {
-                out.push_str("execution: ");
-                out.push_str(EXEC_NOT_SHOWN);
-                out.push('\n');
-            } else if let Some(seg) = &a.segment
-                && report.snapshot.is_some()
-            {
-                out.push_str(&render_explain(&report, &found, Some(seg)));
-            }
-        }
-        out.push_str(FOOTER);
-        out.push('\n');
-        out
+        explain_text(&doc)
     };
     if ctx::print(&text_out) {
         ExitCode::SUCCESS
     } else {
         ctx::code(EXIT_FAILED)
     }
+}
+
+/// Which settings the prompt draws with, and why. `None` when there is
+/// nothing to show (the caller reports the errors). With errors in the files
+/// the prompt keeps drawing the last good settings, whether or not the
+/// report kept a snapshot of its own.
+fn choose_basis<'a>(
+    from_config: bool,
+    snapshot: &'a Option<CompiledConfig>,
+    published: &'a Option<CompiledConfig>,
+    has_errors: bool,
+) -> Option<(&'a CompiledConfig, Basis)> {
+    match (snapshot, published) {
+        _ if from_config => snapshot.as_ref().map(|c| (c, Basis::File)),
+        (_, Some(p)) if has_errors => Some((p, Basis::PublishedFilesInvalid)),
+        (Some(fresh), Some(p)) if p == fresh => Some((p, Basis::Published)),
+        (Some(_), Some(p)) => Some((p, Basis::PublishedFilesChanged)),
+        (Some(fresh), None) => Some((fresh, Basis::FilesOnly)),
+        (None, _) => None,
+    }
+}
+
+/// The text document: settings line, basis, decisions, errors, execution
+/// section, footer.
+fn explain_text(d: &Doc<'_>) -> String {
+    let mut out = match d.source {
+        Some(f) => format!("settings: {f} (only that file)\n"),
+        None => "settings: the ones `bingsu config path` lists\n".to_owned(),
+    };
+    if let Some(b) = d.basis.line() {
+        out.push_str(b);
+    }
+    let note = width_note(d.width_source);
+    let body = text(d.compiled, d.log, d.width, d.only);
+    // `width: N cells` carries where N came from.
+    out.push_str(&body.replacen(" cells\n", &format!(" cells{note}\n"), 1));
+    let catalog = Catalog(&d.report.files);
+    for e in d.errors {
+        out.push_str(&render_human(e, &catalog));
+        out.push_str("\n\n");
+    }
+    if d.wants_units {
+        if d.from_config {
+            out.push_str("execution: ");
+            out.push_str(EXEC_NOT_SHOWN);
+            out.push('\n');
+        } else if let Some(seg) = d.segment
+            && d.report.snapshot.is_some()
+        {
+            out.push_str(&render_explain(d.report, d.found, Some(seg)));
+        }
+    }
+    out.push_str(FOOTER);
+    out.push('\n');
+    out
 }
 
 /// Everything the JSON document is made of.
