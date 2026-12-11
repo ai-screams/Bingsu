@@ -48,6 +48,21 @@ def test_filter_host_test_count_matches_linux_cfg(monkeypatch, platform, count):
         assert audit.host_tests_passed(result) == (observed == count)
 
 
+# The mutation step asserts the same before each change, but only the Linux
+# job that runs `--mutations --runtime` reaches it. This sees every case,
+# including the runtime and Linux-only ones, on any host without building.
+# 이것을 실패시키는 것: 변이 앵커가 대상 파일에서 사라지거나 두 번 나오게 하는 것(runtime·Linux 전용 갈래 포함).
+@pytest.mark.parametrize("runtime", [False, True])
+@pytest.mark.parametrize("linux", [False, True])
+def test_filter_mutation_anchors_occur_once(runtime, linux):
+    audit = load("check_collector_filter")
+    cases = audit.mutation_cases(audit.table_rows(), runtime=runtime, linux=linux)
+    assert cases
+    wrong = [(case.name, str(case.path), count) for case in cases
+             if (count := (ROOT / case.path).read_text().count(case.old)) != 1]
+    assert not wrong, wrong
+
+
 # 이것을 실패시키는 것: 금지된 exec/spawn/fork 계열 또는 dlsym을 감사에서 허용하는 것.
 def test_macos_collection_binary_has_no_spawn_imports(tmp_path):
     audit = load("check_collector_symbols")
