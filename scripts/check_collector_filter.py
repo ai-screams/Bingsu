@@ -171,6 +171,10 @@ def mutation_cases(rows, *, runtime, linux):
                 "eq(1, 8)", "high(1, 0)", "eq(2, 0)"]:
         source = (ROOT / FILTER).read_text()
         section = source[source.index('"handled_write_set" =>'):source.index('"response" =>')]
+        # The whole line is the anchor and only the first predicate is
+        # replaced, so a second copy of it would keep the rule in force.
+        # 이것을 실패시키는 것: 같은 조건을 이 구간(같은 줄 포함)에 한 번 더 적는 것.
+        assert section.count(old) == 1, ("repository condition must occur once", old, section.count(old))
         line = next(line for line in section.splitlines() if old in line)
         add("repository condition " + old, FILTER, line, line.replace(old, "low(0, 0, 0)", 1), repository)
     add("post-seal VERSION query", FILTER,
