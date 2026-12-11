@@ -1615,8 +1615,8 @@ def _assert_rust_row(row, test, source, ci, *, read):
 
 def _checked_rust_ignore(row, test, attributes):
     """Assert the row's test may be ignored, and return whether it is ignored
-    and whether it is a cgroup cell test; an ignored test that is neither a cell test nor the SEC-ROOT root
-    fixture fails here."""
+    and whether it is a cgroup cell test. An ignored test that is neither a
+    cell test nor the SEC-ROOT root fixture fails here."""
     ignored = any(re.match(r"\s*ignore\b", attr) for attr in attributes)
     # A cgroup cell test runs only in the cell job, ignored elsewhere.
     in_cell = ignored and test.target == "bin:bingsu" and [a.strip() for a in attributes].count(CELL_IGNORE) == 1
