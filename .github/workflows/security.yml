@@ -97,7 +97,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      FUZZ_TOOLCHAIN: nightly-2026-09-15
+      FUZZ_TOOLCHAIN: nightly-2026-12-08
       CARGO_FUZZ_VERSION: 0.13.2
     strategy:
       fail-fast: false
@@ -107,9 +107,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable branch, 2026-09-03
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable-branch-2026-09-03
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-12-08
       - name: Install cargo-fuzz (exact version, locked)
         shell: bash --noprofile --norc -euo pipefail {0}
         run: cargo install --locked cargo-fuzz --version "=${CARGO_FUZZ_VERSION}"
