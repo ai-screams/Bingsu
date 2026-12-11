@@ -89,19 +89,32 @@ pub fn run(exe: &OsStr) -> ExitCode {
         eprintln!("{}", en(MsgId::NoHome));
         return ctx::code(EXIT_FAILED);
     };
+    let file = match file_to_edit(&user) {
+        Ok(f) => f,
+        Err(code) => return code,
+    };
+    if let Err(code) = run_editor(&file) {
+        return code;
+    }
+    check_and_apply(exe, &user)
+}
+
+/// The settings file the edit opens, or the exit code of the refusal (the
+/// reason is already printed).
+fn file_to_edit(user: &User) -> Result<std::path::PathBuf, ExitCode> {
     let env = TrustedEnv::capture();
-    let inspected = match inspect_config(&user, &env) {
+    let inspected = match inspect_config(user, &env) {
         Ok(i) => i,
         Err((text, code)) => {
             eprintln!("{text}");
-            return ctx::code(code);
+            return Err(ctx::code(code));
         }
     };
     if matches!(inspected.selection, Selection::Incomplete) {
         eprintln!(
             "bingsu: the settings choice could not be read, so no file is opened. Run: bingsu config path"
         );
-        return ctx::code(EXIT_UNFINISHED);
+        return Err(ctx::code(EXIT_UNFINISHED));
     }
     let file = match target(&inspected.selection, &inspected.root_written) {
         Place::One(f) => f,
@@ -111,7 +124,7 @@ pub fn run(exe: &OsStr) -> ExitCode {
                 ctx::show(&a),
                 ctx::show(&b)
             );
-            return ctx::code(EXIT_FAILED);
+            return Err(ctx::code(EXIT_FAILED));
         }
     };
     if let Selection::Unusable(why) = &inspected.selection {
@@ -128,9 +141,13 @@ pub fn run(exe: &OsStr) -> ExitCode {
             "bingsu: there is no settings file at {}; run bingsu setup to make one",
             ctx::show(&file)
         );
-        return ctx::code(EXIT_FAILED);
+        return Err(ctx::code(EXIT_FAILED));
     }
+    Ok(file)
+}
 
+/// Runs the editor on `file` until it ends.
+fn run_editor(file: &std::path::Path) -> Result<(), ExitCode> {
     let (visual, editor_var, path) = TrustedEnv::editor();
     let words = match editor::pick(visual.as_deref(), editor_var.as_deref())
         .and_then(|v| editor::words(&v))
@@ -138,26 +155,30 @@ pub fn run(exe: &OsStr) -> ExitCode {
         Ok(w) => w,
         Err(e) => {
             eprintln!("{}", editor_problem(&e));
-            return ctx::code(EXIT_FAILED);
+            return Err(ctx::code(EXIT_FAILED));
         }
     };
     let program = match editor::find_program(&words[0], path.as_deref()) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{}", editor_problem(&e));
-            return ctx::code(EXIT_FAILED);
+            return Err(ctx::code(EXIT_FAILED));
         }
     };
     let mut cmd = Command::new(&program);
-    cmd.args(&words[1..]).arg(&file);
+    cmd.args(&words[1..]).arg(file);
     // Ctrl-C and Ctrl-\ belong to the editor while it runs (it is in the
     // foreground group and gets them); this process ignores them until the
     // editor has ended.
     if let Err(text) = editor_outcome(signal_guard::run_ignoring_interrupts(&mut cmd)) {
         eprintln!("{text}");
-        return ctx::code(EXIT_FAILED);
+        return Err(ctx::code(EXIT_FAILED));
     }
+    Ok(())
+}
 
+/// After the editor: the same check as `config check`, then the publication.
+fn check_and_apply(exe: &OsStr, user: &User) -> ExitCode {
     // From here the 3 s command limit counts, not while the editor ran.
     let Some(started) = ctx::start() else {
         eprintln!("{}", en(MsgId::ReloadIncomplete));
@@ -173,7 +194,7 @@ pub fn run(exe: &OsStr) -> ExitCode {
     // The same report as `config check`, and its code: the edit ends with it
     // when the check fails. The publication still runs: for an invalid save it
     // is what revokes the previous settings' right to run commands.
-    let check_code = match check_report(&user, &TrustedEnv::capture()) {
+    let check_code = match check_report(user, &TrustedEnv::capture()) {
         Ok((shown, code)) => {
             if !ctx::print(&shown) {
                 return ctx::code(EXIT_FAILED);
@@ -190,7 +211,7 @@ pub fn run(exe: &OsStr) -> ExitCode {
             return ctx::code(code);
         }
     };
-    let roots = match ctx::roots_for_publishing(&user) {
+    let roots = match ctx::roots_for_publishing(user) {
         Ok(r) => r,
         Err((text, code)) => {
             eprintln!("{text}");
@@ -200,7 +221,7 @@ pub fn run(exe: &OsStr) -> ExitCode {
     let applied = ctx::apply(
         std::path::Path::new(exe),
         &roots,
-        &user,
+        user,
         started,
         &mut SystemClock,
     );

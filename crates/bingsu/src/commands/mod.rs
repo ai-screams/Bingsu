@@ -1,6 +1,10 @@
 //! Every command but `prompt`. `main` hands over the arguments that
-//! `prompt::dispatch` gave back; `init`, `messages` and `sys` are private
-//! here, so neither `main` nor the prompt adapter can name them.
+//! `prompt::dispatch` gave back; `init` and `messages` are private here, so
+//! neither `main` nor the prompt adapter can name them. `sys` is `pub(crate)`
+//! because tests call it: those of the prompt files and of the relay, and the
+//! integration tests in `crates/bingsu/tests/` that include this module with
+//! `#[path]` (`sys::test_inherited_fd_lock`, `sys::current_uid`,
+//! `sys::passwd_entry`, `sys::PausedFork`, and other test helpers).
 use crate::prompt::NonPromptArgs;
 use std::process::ExitCode;
 

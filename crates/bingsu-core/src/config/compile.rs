@@ -37,7 +37,7 @@ use crate::config::merge::{MNode, MTable, MValue, Merged};
 use crate::config::source::Trust;
 use crate::config::tree::Value;
 use crate::default_theme::{DIR_METHODS, SETUP};
-use crate::diag::{Diagnostic, SourceId};
+use crate::diag::{Diagnostic, Place, SourceId};
 use crate::diag_codes as codes;
 use crate::diag_widths::WidthRun;
 use crate::field::BUILTIN;
@@ -361,7 +361,7 @@ fn builtin_setup(r: &MTable) -> Vec<Setup> {
 /// values derived from it once, read only.
 struct VariantContext<'a> {
     r: &'a MTable,
-    options: &'a StyleOptions,
+    options: StyleOptions,
     off: &'a BTreeSet<&'a str>,
     texts: &'a [&'a str],
     base_preset: &'a str,
@@ -425,6 +425,106 @@ fn draws_required_segment(
     Ok(())
 }
 
+/// The keys whose value can change this variant's generated lines, for
+/// `blame`. `blame` takes the latest source by `max_by_key`, so the order
+/// the keys are pushed in decides which of equal ones it names: keep it.
+fn blamed_keys<'a>(
+    lay: &'a Layout,
+    cx: &VariantContext<'a>,
+    p: &str,
+    preset_node: Option<&'a MNode>,
+    layout_lines: &[LineLayout<'_>],
+) -> Vec<&'a MNode> {
+    let (r, template) = (cx.r, lay.template.as_ref());
+    let mut involved: Vec<&'a MNode> = lay.lines.iter().flat_map(|l| l.nodes.iter()).collect();
+    involved.extend(preset_node);
+    involved.extend(template);
+    // Explicit templates replace these options; only generated layouts
+    // depend on their origins (including template-size failures).
+    if template.is_none() {
+        if layout_lines.len() > 1 {
+            involved.extend(get(r, &["layout", "frame"]));
+        }
+        if layout_lines.iter().any(|l| !l.right.is_empty()) {
+            involved.extend(get(r, &["layout", "fill"]));
+        }
+        if let Some(pr) = preset(p) {
+            // The keys whose value can change this generated template (a
+            // shape-only file that set one is then blamed for a template
+            // that does not fit, not the user's file). The separator keeps
+            // its earlier guard for lines of two or more blocks; the other
+            // keys have none, since two lines of one block a side stay far
+            // under the length cap.
+            let o = cx.options.over(pr.options);
+            let block = o.body == Some(Body::Block);
+            if block {
+                involved.extend(get(r, &["style", "outer_end"]));
+                involved.extend(get(r, &["style", "inner_end"]));
+            }
+            if (block || o.gap != Some(true))
+                && layout_lines
+                    .iter()
+                    .any(|l| l.left.len() > 1 || l.right.len() > 1)
+            {
+                involved.extend(get(r, &["style", "separator"]));
+            }
+            if crate::style::gap_applies(&o) {
+                involved.extend(get(r, &["style", "gap"]));
+            }
+        }
+    }
+    involved
+}
+
+/// Notes for a written template: the style keys and lines it replaces, then
+/// the lines a band's own template replaces. Pushed in that order. `template`
+/// is the template in effect.
+fn template_notes(
+    lay: &Layout,
+    cx: &VariantContext<'_>,
+    template: &MNode,
+    where_: Place,
+    notes: &mut Vec<Diagnostic>,
+) {
+    let r = cx.r;
+    // Lines or options written next to a template are not used:
+    // say so, never drop them in silence.
+    if cx.options != StyleOptions::default() || lay.lines.iter().any(|l| l.written) {
+        // When the template is the built-in `narrow` one, the user wrote no
+        // template: point at the style keys and lines they did write.
+        let place = match template.origin.source {
+            SourceId(0) => {
+                let mut keys: Vec<&MNode> = lay
+                    .lines
+                    .iter()
+                    .filter(|l| l.written)
+                    .flat_map(|l| l.nodes.iter())
+                    .collect();
+                for k in STYLE_KEYS {
+                    keys.extend(get(r, &k));
+                }
+                if keys.is_empty() {
+                    where_
+                } else {
+                    blame(&keys)
+                }
+            }
+            _ => where_,
+        };
+        notes.push(Diagnostic::new(codes::TEMPLATE_REPLACES_STYLE, place));
+    }
+    // A band's own template also draws in place of the lines it
+    // takes from `[layout]`: never in silence either.
+    // 이것을 실패시키는 것: 구간이 물려받은 기본 템플릿(자기 것 아님)에 내는 것(N501이 기본 레이아웃에서 이미 알림).
+    if let Some(own) = lay
+        .table
+        .as_ref()
+        .and_then(|bt| get(bt, &["style", "template"]))
+    {
+        notes.extend(band_replaces_lines(lay, own, cx.widths));
+    }
+}
+
 /// One layout variant (the default layout, or a band's) compiled: its
 /// template or generated lines, the required-segment check, and the built-in
 /// segments it references added to `mask`. Notes go on `notes` in the order
@@ -441,7 +541,7 @@ fn compile_variant(
         off,
         texts,
         base_preset,
-        widths,
+        ..
     } = *cx;
     let bt = lay.table.as_ref();
     let preset_node = bt
@@ -467,85 +567,18 @@ fn compile_variant(
         .iter()
         .map(|(a, b)| LineLayout { left: a, right: b })
         .collect();
-    let mut involved: Vec<&MNode> = lay.lines.iter().flat_map(|l| l.nodes.iter()).collect();
-    involved.extend(preset_node);
-    involved.extend(template);
-    // Explicit templates replace these options; only generated layouts
-    // depend on their origins (including template-size failures).
-    if template.is_none() {
-        if layout_lines.len() > 1 {
-            involved.extend(get(r, &["layout", "frame"]));
-        }
-        if layout_lines.iter().any(|l| !l.right.is_empty()) {
-            involved.extend(get(r, &["layout", "fill"]));
-        }
-        if let Some(pr) = preset(p) {
-            // The keys whose value can change this generated template (a
-            // shape-only file that set one is then blamed for a template
-            // that does not fit, not the user's file). The separator keeps
-            // its earlier guard for lines of two or more blocks; the other
-            // keys have none, since two lines of one block a side stay far
-            // under the length cap.
-            let o = options.over(pr.options);
-            let block = o.body == Some(Body::Block);
-            if block {
-                involved.extend(get(r, &["style", "outer_end"]));
-                involved.extend(get(r, &["style", "inner_end"]));
-            }
-            if (block || o.gap != Some(true))
-                && layout_lines
-                    .iter()
-                    .any(|l| l.left.len() > 1 || l.right.len() > 1)
-            {
-                involved.extend(get(r, &["style", "separator"]));
-            }
-            if crate::style::gap_applies(&o) {
-                involved.extend(get(r, &["style", "gap"]));
-            }
-        }
-    }
+    let involved = blamed_keys(lay, cx, p, preset_node, &layout_lines);
     let where_ = blame(&involved);
-    let text = match template.map(|n| &n.value) {
-        Some(MValue::Scalar(Value::Str(t))) => {
-            // Lines or options written next to a template are not used:
-            // say so, never drop them in silence.
-            if *options != StyleOptions::default() || lay.lines.iter().any(|l| l.written) {
-                // When the template is the built-in `narrow` one, the user wrote no
-                // template: point at the style keys and lines they did write.
-                let place = match template.map(|n| n.origin.source) {
-                    Some(SourceId(0)) => {
-                        let mut keys: Vec<&MNode> = lay
-                            .lines
-                            .iter()
-                            .filter(|l| l.written)
-                            .flat_map(|l| l.nodes.iter())
-                            .collect();
-                        for k in STYLE_KEYS {
-                            keys.extend(get(r, &k));
-                        }
-                        if keys.is_empty() {
-                            where_
-                        } else {
-                            blame(&keys)
-                        }
-                    }
-                    _ => where_,
-                };
-                notes.push(Diagnostic::new(codes::TEMPLATE_REPLACES_STYLE, place));
-            }
-            // A band's own template also draws in place of the lines it
-            // takes from `[layout]`: never in silence either.
-            // 이것을 실패시키는 것: 구간이 물려받은 기본 템플릿(자기 것 아님)에 내는 것(N501이 기본 레이아웃에서 이미 알림).
-            if let Some(own) = bt.and_then(|bt| get(bt, &["style", "template"])) {
-                notes.extend(band_replaces_lines(lay, own, widths));
-            }
+    let text = match template.map(|n| (n, &n.value)) {
+        Some((node, MValue::Scalar(Value::Str(t)))) => {
+            template_notes(lay, cx, node, where_, notes);
             // A `custom/…` reference that is not drawn (turned off, or
             // undeclared, which W408 names) goes alone; the rest compiles.
             without_hidden(t, off, texts)
         }
         _ => {
             let pr = preset(p).ok_or_else(|| vec![bad(where_, "style.preset", p, "a preset")])?;
-            generate(pr, options, &layout_lines)
+            generate(pr, &options, &layout_lines)
                 .map_err(|_| vec![bad(where_, "layout", "", "a layout that fits a template")])?
         }
     };
@@ -625,7 +658,7 @@ pub fn compile(
     let mut mask = 0u32;
     let cx = VariantContext {
         r,
-        options: &options,
+        options,
         off: &off,
         texts: &texts,
         base_preset,

@@ -139,7 +139,7 @@ SPAWNS = {"clone", "clone3", "fork", "vfork"}
 # A positive allowlist for the entire helper/collector subtree, including libc
 # startup, the watchdog and publication. Network is restricted to failed local
 # nscd discovery below; no Internet socket, arbitrary exec or signal, and wait
-# only as pidfd supervision of the audited collector (_assert_prompt_trace_budget).
+# only as pidfd supervision of the audited collector (_split_supervision).
 # pipe2 is musl posix_spawn's exec-error channel (also used by the root).
 HELPER_CALLS = set("""
 execve clone clone3 exit exit_group arch_prctl set_tid_address set_robust_list
@@ -766,27 +766,48 @@ def _assert_prompt_trace_budget(lines, exe, pinned, collector_limit, global_inpu
     assert pids, "bingsu was not executed"
     trace = parse_trace("\n".join(scoped))
     assert not trace.errors, trace.errors
-    calls = [c for c in trace if c.name != EXIT_EVENT]
-    supervision = []
-    if audited_collector is not None:
-        # A collecting collector is audited by collector_attribute (bootstrap)
-        # and assert_repository_trace (after its request), not by this helper
-        # table; its exec stays here for the pinned identity checks below.
-        # The helper's supervision of that one child is exact: pidfd_open of
-        # its pid, then waitid and SIGKILL on that pidfd only.
-        # 이것을 실패시키는 것: collector exec까지 빼는 것, 다른 pid·fd·신호의 감독 호출을 허용하는 것.
-        calls = [c for c in calls if c.pid != audited_collector or c.name in {"execve", "execveat"}]
-        opened = [c for c in calls if c.name == "pidfd_open" and args_of(c) == [str(audited_collector), "0"]
-                  and re.fullmatch(r"\d+<anon_inode:\[pidfd\]>", c.ret)]
-        assert len(opened) == 1, ("collector pidfd", opened)
-        pidfd = opened[0].ret
-        supervision = opened + [c for c in calls if c.pid != audited_collector and (
-            c.name == "waitid" and args_of(c)[:2] == ["P_PIDFD", pidfd] and args_of(c)[3:] == ["WNOHANG|WEXITED", "NULL"]
-            or c.name == "pidfd_send_signal" and args_of(c) == [pidfd, "SIGKILL", "NULL", "0"])]
-        calls = [c for c in calls if c not in supervision]
+    # In order: the supervision split before the front/helper partition, the
+    # front's checks before the helper's (they find the helper pid), the
+    # helper's tree before its calls (owners and collectors). Each check keeps
+    # its place, so a trace that breaks two rules still fails on the first.
+    calls = _split_supervision([c for c in trace if c.name != EXIT_EVENT], audited_collector)
     root = int(scoped[0].split()[0])
     front = [c for c in calls if c.pid == root]
     helper = [c for c in calls if c.pid != root]
+    helper_pid = _assert_front(front, helper, scoped, exe, pinned, root, helper_exe, platform=platform,
+                               front_deadline=front_deadline, check_collection=check_collection, headers=headers)
+    collectors, collector_path, owners = _assert_helper_tree(helper, pids, root, helper_pid, helper_exe,
+                                                             collector_exe, collector_limit, audited_collector)
+    _assert_helper_calls(helper, scoped, pinned, helper_pid, helper_exe, collectors, collector_path, owners,
+                         collector_exe, global_inputs)
+
+
+def _split_supervision(calls, audited_collector):
+    """`calls` without the audited collector's own calls (its exec stays)
+    and without the helper's pidfd supervision of it."""
+    if audited_collector is None:
+        return calls
+    # A collecting collector is audited by collector_attribute (bootstrap)
+    # and assert_repository_trace (after its request), not by this helper
+    # table; its exec stays here for the pinned identity checks below.
+    # The helper's supervision of that one child is exact: pidfd_open of
+    # its pid, then waitid and SIGKILL on that pidfd only.
+    # 이것을 실패시키는 것: collector exec까지 빼는 것, 다른 pid·fd·신호의 감독 호출을 허용하는 것.
+    calls = [c for c in calls if c.pid != audited_collector or c.name in {"execve", "execveat"}]
+    opened = [c for c in calls if c.name == "pidfd_open" and args_of(c) == [str(audited_collector), "0"]
+              and re.fullmatch(r"\d+<anon_inode:\[pidfd\]>", c.ret)]
+    assert len(opened) == 1, ("collector pidfd", opened)
+    pidfd = opened[0].ret
+    supervision = opened + [c for c in calls if c.pid != audited_collector and (
+        c.name == "waitid" and args_of(c)[:2] == ["P_PIDFD", pidfd] and args_of(c)[3:] == ["WNOHANG|WEXITED", "NULL"]
+        or c.name == "pidfd_send_signal" and args_of(c) == [pidfd, "SIGKILL", "NULL", "0"])]
+    return [c for c in calls if c not in supervision]
+
+
+def _assert_front(front, helper, scoped, exe, pinned, root, helper_exe, *, platform, front_deadline,
+                  check_collection, headers):
+    """The prompt process: its call table, entry timer, one helper spawn
+    before its filter, the helper's exec, and its I/O. Returns the helper pid."""
     # The front's own x86_64 glibc stack-guard seeks: the collector's rule
     # (fsbudget.attribute.stack_guard_seek), for the platform the caller
     # measured only, and the whole sequence or none.
@@ -832,8 +853,7 @@ def _assert_prompt_trace_budget(lines, exe, pinned, collector_limit, global_inpu
         boundary = filters[0].index
     assert all(c.index < boundary for c in front if c.name in SPAWNS), spawn
     assert all(c.index < boundary for c in timers), ("post-filter timer", timers)
-    execs = [c for c in helper if c.name in {"execve", "execveat"}]
-    refresh = [c for c in execs if c.pid == helper_pid]
+    refresh = [c for c in _execs(helper) if c.pid == helper_pid]
     # 이것을 실패시키는 것: 고정 exe/argv[1]/빈 환경 계약을 깨거나 helper를 재-exec하는 것.
     assert len(refresh) == 1 and fixed_exec(refresh[0], helper_exe, "__refresh-v1"), refresh
     # With CLONE_VFORK, exec has released the parent, but strace can print
@@ -856,11 +876,24 @@ def _assert_prompt_trace_budget(lines, exe, pinned, collector_limit, global_inpu
     prompt_root_io(front, boundary, exe, pinned, root, cwd)
     if check_collection and cwd is not None:
         assert_collection_trace(front, boundary, pinned, cwd, headers=headers)
+    return helper_pid
+
+
+def _execs(calls):
+    """The exec calls in `calls`, in order."""
+    return [c for c in calls if c.name in {"execve", "execveat"}]
+
+
+def _assert_helper_tree(helper, pids, root, helper_pid, helper_exe, collector_exe, collector_limit,
+                        audited_collector):
+    """The helper's call table, its collector execs and the processes and
+    threads under it. Returns the collector execs, their path and each
+    task's owning process."""
     # 이것을 실패시키는 것: helper 하위 트리에 새 syscall, 임의 자식/exec, 외부 네트워크를 더하는 것.
     assert all(c.name in HELPER_CALLS | {"kill"} for c in helper), [c for c in helper if c.name not in HELPER_CALLS | {"kill"}]
     # Exactly the pinned collector executable/verb, no additional argv and an
     # empty environment. Only archived captures use the old in-binary stub.
-    collectors = [c for c in execs if c.pid != helper_pid]
+    collectors = [c for c in _execs(helper) if c.pid != helper_pid]
     collector_path = collector_exe or helper_exe
     collector_verb = "__collect-v1" if collector_exe else "__collect-legacy-v1"
     assert len(collectors) <= collector_limit and all(fixed_exec(c, collector_path, collector_verb) for c in collectors), collectors
@@ -881,6 +914,14 @@ def _assert_prompt_trace_budget(lines, exe, pinned, collector_limit, global_inpu
         assert all(int(c.ret) in {x.pid for x in collectors} for c in processes), processes
         children.extend(int(c.ret) for c in made)
     assert set(map(int, pids)) == {root, helper_pid, *children}, ("unbudgeted child", pids)
+    return collectors, collector_path, owners
+
+
+def _assert_helper_calls(helper, scoped, pinned, helper_pid, helper_exe, collectors, collector_path, owners,
+                         collector_exe, global_inputs):
+    """Every helper and collector call, one by one, against the path and
+    descriptor rules (walks, created folders, global inputs, the pinned
+    executables)."""
     created = set()
     global_held = {}
     exe_walks = {pid: HelperExecutableWalk(helper_exe) for pid in owners}

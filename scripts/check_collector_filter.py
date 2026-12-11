@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from typing import NamedTuple, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = Path("crates/bingsu-identity/src/lib.rs")
@@ -50,6 +51,21 @@ def run(test=None, target="filter", binary=False):
     return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=180)
 
 
+class Mutation(NamedTuple):
+    name: str
+    path: Path
+    old: str
+    new: str
+    test: Optional[str]
+    target: Optional[str] = "filter"
+    binary: bool = False
+
+
+def table_rows():
+    return list(csv.DictReader((line for line in (ROOT / TABLE).read_text().splitlines()
+                                if not line.startswith("#")), delimiter="\t"))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mutations", action="store_true")
@@ -57,8 +73,7 @@ def main():
     parser.add_argument("--repository-trace", action="store_true")
     args = parser.parse_args()
     check_identity_only()
-    rows = list(csv.DictReader((line for line in (ROOT / TABLE).read_text().splitlines()
-                              if not line.startswith("#")), delimiter="\t"))
+    rows = table_rows()
     assert len(rows) == 51 and len({r["probe"] for r in rows}) == len(rows)
     assert all(r["why"].strip() and r["probe"] == f'row_{r["syscall"]}_{r["condition"]}' for r in rows)
     result = run()
@@ -68,10 +83,20 @@ def main():
         repository_trace()
     if not args.mutations:
         return
+    # Every case is built before any file changes: some anchors are read
+    # from the sources.
+    run_mutations(mutation_cases(rows, runtime=args.runtime, linux=sys.platform == "linux"))
+
+
+def mutation_cases(rows, *, runtime, linux):
+    """Every mutation, in run order: reads sources for some anchors and
+    changes nothing. `runtime` adds the native runtime cases, `linux` the
+    Linux-only tmpfile cases."""
     cases = []
 
-    def add(name, path, old, new, test, target="filter", binary=False):
-        cases.append((name, path, old, new, test, target, binary))
+    def add(*fields, **named):
+        # Mutation's own fields and defaults, so its signature lives in one place.
+        cases.append(Mutation(*fields, **named))
 
     for module in ("filter", "landlock"):
         add("library exposes " + module, LIB, "#![forbid(unsafe_code)]",
@@ -147,6 +172,10 @@ def main():
                 "eq(1, 8)", "high(1, 0)", "eq(2, 0)"]:
         source = (ROOT / FILTER).read_text()
         section = source[source.index('"handled_write_set" =>'):source.index('"response" =>')]
+        # The whole line is the anchor and only the first predicate is
+        # replaced, so a second copy of it would keep the rule in force.
+        # 이것을 실패시키는 것: 같은 조건을 이 구간(같은 줄 포함)에 한 번 더 적는 것.
+        assert section.count(old) == 1, ("repository condition must occur once", old, section.count(old))
         line = next(line for line in section.splitlines() if old in line)
         add("repository condition " + old, FILTER, line, line.replace(old, "low(0, 0, 0)", 1), repository)
     add("post-seal VERSION query", FILTER,
@@ -154,7 +183,7 @@ def main():
         '"read_layer_create" => vec![vec![eq(1, 8), high(1, 0), eq(2, 0)], vec![eq(0, 0), high(0, 0), eq(1, 0), high(1, 0), eq(2, 1)]]', repository)
     tmpfile = Path("crates/bingsu-collect/tests/filter/tmpfile.rs")
     selection = "tmpfile::selection_probes_candidates_and_reports_all_failures"
-    if sys.platform == "linux":
+    if linux:
         add("tmpfile probe omitted", tmpfile, 'match probe(&directory)', 'match { let _ = &mut probe; Ok::<(), std::io::Error>(()) }', selection)
         add("tmpfile fallback omitted", tmpfile, '.flatten()', '.flatten().take(1)', selection)
     for kind, old in [("read_layer_add", "eq(1, 1), eq(3, 0)"), ("read_layer_restrict", "eq(1, 0)")]:
@@ -181,12 +210,12 @@ def main():
             "safe_read::tests::readonly_observation_preserves_unknown_and_errors", "safe_read")
     add("Linux floor", SYS, '(major, minor) >= (5, 9)', '(major, minor) >= (5, 8)',
         "sys::floor_tests::linux_collection_floor_requires_capabilities", "startup")
-    if args.runtime:
+    if runtime:
         add("kernel seal omitted", FILTER, "install(&program(AuditArch::native(), mode))", "Ok(())",
             "runtime::filter_installed_before_threads_and_ready")
         add("writable inherited lock", SYS, "access(5, libc::O_RDONLY)?;", "let _ = 5;",
             "writable_lock_is_rejected_on_linux", "startup")
-    if args.runtime:
+    if runtime:
         add("repository fixture reused", Path("crates/bingsu-collect/tests/filter/runtime.rs"),
             'NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)', 'NEXT_FIXTURE.load(Ordering::Relaxed)',
             "runtime::repository_fixtures_do_not_share_paths")
@@ -211,6 +240,13 @@ def main():
             'identity(root.as_raw_fd(), meter)?;', '', "runtime::linux_collection_floor_requires_capabilities")
         add("read layer sample missing", Path("crates/bingsu-collect/tests/filter/runtime.rs"),
             'for _ in 0..=199', 'for _ in 0..=198', "runtime::repository_read_layer_cost_has_200_samples")
+    return cases
+
+
+def run_mutations(cases):
+    """Apply each case alone, require its test to fail (or the identity
+    check for library cases), restore the saved bytes, then require the host
+    tests to pass again."""
     report = ROOT / "target/b3-evidence/mutations.tsv"
     report.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="collector-mutations-", dir=report.parent) as saved:
