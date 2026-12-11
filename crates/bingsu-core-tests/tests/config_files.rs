@@ -94,8 +94,7 @@ fn every_prompt_source_is_on_the_prompt_path() {
                         .to_str()
                         .unwrap()
                         .replace('\\', "/");
-                    // Only listed files are kept, so an unlisted one moves into `missing`
-                    // once and `rel` never needs a clone.
+                    // `on_disk`: a listed file that is on disk. `missing`: one on disk that is not listed.
                     if PROMPT_PATH.iter().any(|(listed, _)| *listed == rel) {
                         on_disk.push(rel);
                     } else {
