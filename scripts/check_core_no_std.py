@@ -63,7 +63,10 @@ BINGSU_GRAPH = {
     ("bingsu", "0.1.0-rc.2", "crates/bingsu/Cargo.toml"): ((), ("bin",)),
     # The shared no_std identity library, not the worker binary's OS modules.
     ("bingsu-identity", "0.1.0-rc.2", "crates/bingsu-identity/Cargo.toml"): ((), ("custom-build", "lib")),
-    ("libc", "0.2.191", CRATES_IO): (("default", "std"), ("custom-build", "lib")),
+    # extra_traits is the workspace resolution: nix 0.32 (gungraun's perf
+    # support, a bench-only dependency) turns it on. The shipped build's own
+    # tree (`cargo tree -p bingsu`) still has libc `default` and `std` only.
+    ("libc", "0.2.191", CRATES_IO): (("default", "extra_traits", "std"), ("custom-build", "lib")),
     # A command segment's `match` (U-9c, U-28): the CLI's own crate and the
     # standard regex with Unicode classes and no perf engines, so a perf or
     # other feature turned on fails here. regex-syntax's
@@ -111,7 +114,10 @@ PROMPT_GRAPH = {
     **CORE_GRAPH,
     ("bingsu-prompt", "0.1.0-rc.2", "crates/bingsu-prompt/Cargo.toml"): ((), ("bin",)),
     ("bingsu-identity", "0.1.0-rc.2", "crates/bingsu-identity/Cargo.toml"): ((), ("custom-build", "lib")),
-    ("libc", "0.2.191", CRATES_IO): (("default", "std"), ("custom-build", "lib")),
+    # extra_traits is the workspace resolution: nix 0.32 (gungraun's perf
+    # support, a bench-only dependency) turns it on. The shipped build's own
+    # tree (`cargo tree -p bingsu`) still has libc `default` and `std` only.
+    ("libc", "0.2.191", CRATES_IO): (("default", "extra_traits", "std"), ("custom-build", "lib")),
 }
 PINS = {"bingsu-core": CORE_GRAPH, "bingsu": BINGSU_GRAPH, "bingsu-prompt": PROMPT_GRAPH}
 # Build scripts read at these versions: they print cargo:rustc-cfg,

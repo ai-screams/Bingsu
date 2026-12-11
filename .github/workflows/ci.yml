@@ -1086,7 +1086,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      GUNGRAUN_VERSION: 0.20.0
+      GUNGRAUN_VERSION: 0.20.1
       CARGO_BUILD_JOBS: 2
       # Pinned so the base and the PR, and runs on different days, compare
       # like with like. Bump by hand together with the pinned toolchain.
@@ -1252,7 +1252,7 @@ jobs:
           # A binary the runner cannot find symbols in (a stripped bench
           # profile) counts 0 everywhere and passes; against a baseline 0
           # reads as an improvement. Every listed bench needs one summary
-          # (schema 7, gungraun 0.20.0) with a positive Callgrind Ir. Only
+          # (schema 7, gungraun 0.20.1) with a positive Callgrind Ir. Only
           # this step saves summaries, so a stray one fails the count. The
           # list comes from cargo running every bench target of every
           # package at once, not from the loop above: a target or a package
