@@ -14,7 +14,7 @@ use crate::color::palette::Mode;
 use crate::config::check::check;
 use crate::config::compile::{CompiledConfig, bands_of, compile};
 use crate::config::keys;
-use crate::config::merge::merge;
+use crate::config::merge::{Merged, merge};
 use crate::config::source::{Found, LoadReport, Resolver, Root, Status, Trust, Version, load};
 use crate::diag::{Diagnostic, Place, Severity, SourceId};
 use crate::diag_codes as codes;
@@ -120,7 +120,7 @@ pub fn from_loaded(
     loaded: Result<LoadReport, crate::config::source::LoadError>,
     auto: Mode,
 ) -> ConfigReport {
-    let mut loaded: LoadReport = match loaded {
+    let loaded: LoadReport = match loaded {
         Ok(r) => r,
         Err(e) => {
             let mut d = e.errors;
@@ -134,19 +134,49 @@ pub fn from_loaded(
             };
         }
     };
-    let mut skip: Vec<SourceId> = Vec::new();
-    // What earlier rounds said about the sources they dropped: kept, so the
-    // report shows why each was dropped and everything else it had.
-    let mut dropped_notes: Vec<Diagnostic> = Vec::new();
+    let mut round = Round {
+        loaded,
+        skip: Vec::new(),
+        // What earlier rounds said about the sources they dropped: kept, so
+        // the report shows why each was dropped and everything else it had.
+        dropped_notes: Vec::new(),
+    };
     loop {
-        let full = merge(&loaded, &skip, &|path| keys::slot(path));
+        let pass = round.run_round(auto);
+        let drop = round.shape_sources(&pass.diags);
+        if drop.is_empty() {
+            return round.finish(pass);
+        }
+        round.drop_subgraphs(drop, pass.diags);
+    }
+}
+
+/// What carries over from one round of the fixed point to the next.
+struct Round {
+    loaded: LoadReport,
+    skip: Vec<SourceId>,
+    dropped_notes: Vec<Diagnostic>,
+}
+
+/// One merge, check and compile of the sources still in.
+struct Pass {
+    full: Merged,
+    trusted: Merged,
+    diags: Vec<Diagnostic>,
+    compiled: Option<CompiledConfig>,
+}
+
+impl Round {
+    fn run_round(&self, auto: Mode) -> Pass {
+        let loaded = &self.loaded;
+        let full = merge(loaded, &self.skip, &|path| keys::slot(path));
         let untrusted: Vec<SourceId> = loaded
             .files
             .iter()
             .filter(|f| f.trust != Trust::Executable)
             .map(|f| f.id)
             .collect();
-        let trusted = merge(&loaded, &untrusted, &|path| keys::slot(path));
+        let trusted = merge(loaded, &untrusted, &|path| keys::slot(path));
         let mut diags = full.warnings.clone();
         diags.extend(check(&full));
         let mut compiled = None;
@@ -159,61 +189,95 @@ pub fn from_loaded(
                 Err(errors) => diags.extend(errors),
             }
         }
+        // The via path is filled in before any source is chosen to drop.
         for d in &mut diags {
             if let Some(f) = source_of(d).and_then(|id| loaded.get(id)) {
                 d.via = f.via.clone();
             }
         }
-        // Errors placed in a shape-only source: drop it (and what it brought
-        // in) and merge again.
+        Pass {
+            full,
+            trusted,
+            diags,
+            compiled,
+        }
+    }
+
+    /// Errors placed in a shape-only source: drop it (and what it brought
+    /// in) and merge again.
+    fn shape_sources(&self, diags: &[Diagnostic]) -> Vec<SourceId> {
         let mut drop = Vec::new();
         for d in diags.iter().filter(|d| d.severity() == Severity::Error) {
             if let Some(id) = source_of(d) {
-                let shape = loaded.get(id).is_some_and(|f| f.trust == Trust::ShapeOnly);
-                if shape && !skip.contains(&id) && !drop.contains(&id) {
+                let shape = self
+                    .loaded
+                    .get(id)
+                    .is_some_and(|f| f.trust == Trust::ShapeOnly);
+                if shape && !self.skip.contains(&id) && !drop.contains(&id) {
                     drop.push(id);
                 }
             }
         }
-        if drop.is_empty() {
-            for id in &skip {
-                if let Some(f) = loaded.files.get_mut(id.0 as usize) {
-                    f.status = Status::Dropped;
-                }
+        drop
+    }
+
+    /// Nothing left to drop: this round's result is the report.
+    fn finish(self, pass: Pass) -> ConfigReport {
+        let Round {
+            mut loaded,
+            skip,
+            dropped_notes,
+        } = self;
+        let Pass {
+            full,
+            trusted,
+            diags,
+            compiled,
+        } = pass;
+        for id in &skip {
+            if let Some(f) = loaded.files.get_mut(id.0 as usize) {
+                f.status = Status::Dropped;
             }
-            let order: Vec<SourceId> = loaded
-                .order
-                .iter()
-                .copied()
-                .filter(|id| !skip.contains(id))
-                .collect();
-            let failed = diags.iter().any(|d| d.severity() == Severity::Error);
-            // The width table does not wait for the snapshot: bands that
-            // order are shown even when another key is wrong.
-            let widths = match &compiled {
-                Some(c) => c.widths.clone(),
-                None => bands_of(&full, &crate::config::compile::off_bands(&trusted.root))
-                    .map(|b| b.widths)
-                    .unwrap_or_default(),
-            };
-            let mut all = loaded.warnings;
-            all.extend(dropped_notes);
-            all.extend(diags);
-            let snapshot = if failed { None } else { compiled };
-            return ConfigReport {
-                files: loaded.files,
-                order,
-                widths,
-                diagnostics: sorted(all),
-                snapshot,
-            };
         }
+        let order: Vec<SourceId> = loaded
+            .order
+            .iter()
+            .copied()
+            .filter(|id| !skip.contains(id))
+            .collect();
+        let failed = diags.iter().any(|d| d.severity() == Severity::Error);
+        // The width table does not wait for the snapshot: bands that
+        // order are shown even when another key is wrong.
+        let widths = match &compiled {
+            Some(c) => c.widths.clone(),
+            None => bands_of(&full, &crate::config::compile::off_bands(&trusted.root))
+                .map(|b| b.widths)
+                .unwrap_or_default(),
+        };
+        let mut all = loaded.warnings;
+        all.extend(dropped_notes);
+        all.extend(diags);
+        let snapshot = if failed { None } else { compiled };
+        ConfigReport {
+            files: loaded.files,
+            order,
+            widths,
+            diagnostics: sorted(all),
+            snapshot,
+        }
+    }
+
+    /// Drops each chosen source and the files placed through it, keeping
+    /// what the round said about them. `dropped_notes` order is kept: the
+    /// report's stable sort keeps the first of equal entries.
+    fn drop_subgraphs(&mut self, drop: Vec<SourceId>, diags: Vec<Diagnostic>) {
+        let loaded = &self.loaded;
         let mut gone: Vec<SourceId> = Vec::new();
         for id in drop {
             for k in below(&loaded.files, id) {
                 // A trusted file is never dropped through another's error.
                 if loaded.get(k).is_some_and(|f| f.trust != Trust::Executable)
-                    && !skip.contains(&k)
+                    && !self.skip.contains(&k)
                     && !gone.contains(&k)
                 {
                     gone.push(k);
@@ -236,15 +300,15 @@ pub fn from_loaded(
                 }),
             );
             w.via = loaded.get(id).map(|f| f.via.clone()).unwrap_or_default();
-            dropped_notes.push(w);
+            self.dropped_notes.push(w);
         }
         // Every diagnostic placed in what goes now, errors and warnings alike.
-        dropped_notes.extend(
+        self.dropped_notes.extend(
             diags
                 .into_iter()
                 .filter(|d| source_of(d).is_some_and(|s| gone.contains(&s))),
         );
-        skip.extend(gone);
+        self.skip.extend(gone);
     }
 }
 
