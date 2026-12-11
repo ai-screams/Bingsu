@@ -796,7 +796,8 @@ fn every_git_source_is_ambient_checked() {
 }
 
 // 이것을 실패시키는 것: 부모 파일에서 시험 모듈 선언의 `#[cfg(test)]`를 빼는 것(policy/tests.rs 변이로 확인; io.rs에서는
-// 빼면 빌드가 먼저 깨진다), `#[cfg(test)]`와 `#[path]` 선언 사이에 다른 줄을 끼우는 것(io.rs 변이로 확인).
+// 빼면 빌드가 먼저 깨진다), `#[cfg(test)]`와 `#[path]` 선언 사이에 속성이 아닌 줄(주석 한 줄, 다른 항목)을
+// 끼우는 것(io.rs 변이로 확인: 주석 한 줄을 끼웠다). 빈 줄과 다른 속성 줄은 건너뛰므로 실패시키지 않는다.
 #[test]
 fn exempt_test_modules_are_declared_under_cfg_test() {
     let parents = [
