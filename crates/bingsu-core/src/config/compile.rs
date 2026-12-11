@@ -477,11 +477,10 @@ fn blamed_keys<'a>(
 }
 
 /// Notes for a written template: the style keys and lines it replaces, then
-/// the lines a band's own template replaces. Pushed in that order. `bt` is
-/// the band's table (`lay.table`), `template` the template in effect.
+/// the lines a band's own template replaces. Pushed in that order. `template`
+/// is the template in effect.
 fn template_notes(
     lay: &Layout,
-    bt: Option<&MTable>,
     cx: &VariantContext<'_>,
     template: &MNode,
     where_: Place,
@@ -517,7 +516,11 @@ fn template_notes(
     // A band's own template also draws in place of the lines it
     // takes from `[layout]`: never in silence either.
     // 이것을 실패시키는 것: 구간이 물려받은 기본 템플릿(자기 것 아님)에 내는 것(N501이 기본 레이아웃에서 이미 알림).
-    if let Some(own) = bt.and_then(|bt| get(bt, &["style", "template"])) {
+    if let Some(own) = lay
+        .table
+        .as_ref()
+        .and_then(|bt| get(bt, &["style", "template"]))
+    {
         notes.extend(band_replaces_lines(lay, own, cx.widths));
     }
 }
@@ -568,7 +571,7 @@ fn compile_variant(
     let where_ = blame(&involved);
     let text = match template.map(|n| (n, &n.value)) {
         Some((node, MValue::Scalar(Value::Str(t)))) => {
-            template_notes(lay, bt, cx, node, where_, notes);
+            template_notes(lay, cx, node, where_, notes);
             // A `custom/…` reference that is not drawn (turned off, or
             // undeclared, which W408 names) goes alone; the rest compiles.
             without_hidden(t, off, texts)
