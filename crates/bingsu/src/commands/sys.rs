@@ -1365,16 +1365,16 @@ pub fn try_lock(file: std::fs::File) -> std::io::Result<FileLock> {
     }
 }
 
-#[cfg(test)]
-mod test_support;
 // The test support lives in `test_support.rs`; these paths stay the ones the
 // prompt files' tests call (`crate::commands::sys::test_inherited_fd_lock`).
-#[cfg(all(test, target_os = "linux"))]
-pub use test_support::test_set_file_capability;
 #[cfg(test)]
-pub use test_support::{PausedFork, test_inherited_fd_lock};
+mod test_support;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use test_support::test_set_file_capability;
+#[cfg(test)]
+pub(crate) use test_support::{PausedFork, test_inherited_fd_lock};
 #[cfg(all(test, target_os = "macos"))]
-pub use test_support::{TestVolume, test_cwd, test_fd_table, test_inheritable_fd};
+pub(crate) use test_support::{TestVolume, test_cwd, test_fd_table, test_inheritable_fd};
 
 /// macOS `fstatat` flag (sys/fcntl.h, not in the libc crate): no symlink
 /// anywhere on the path. The relay keeps its own copy (it is hash-pinned).
