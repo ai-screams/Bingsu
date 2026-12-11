@@ -853,8 +853,7 @@ def _assert_front(front, helper, scoped, exe, pinned, root, helper_exe, *, platf
         boundary = filters[0].index
     assert all(c.index < boundary for c in front if c.name in SPAWNS), spawn
     assert all(c.index < boundary for c in timers), ("post-filter timer", timers)
-    execs = [c for c in helper if c.name in {"execve", "execveat"}]
-    refresh = [c for c in execs if c.pid == helper_pid]
+    refresh = [c for c in _execs(helper) if c.pid == helper_pid]
     # 이것을 실패시키는 것: 고정 exe/argv[1]/빈 환경 계약을 깨거나 helper를 재-exec하는 것.
     assert len(refresh) == 1 and fixed_exec(refresh[0], helper_exe, "__refresh-v1"), refresh
     # With CLONE_VFORK, exec has released the parent, but strace can print
@@ -880,6 +879,11 @@ def _assert_front(front, helper, scoped, exe, pinned, root, helper_exe, *, platf
     return helper_pid
 
 
+def _execs(calls):
+    """The exec calls in `calls`, in order."""
+    return [c for c in calls if c.name in {"execve", "execveat"}]
+
+
 def _assert_helper_tree(helper, pids, root, helper_pid, helper_exe, collector_exe, collector_limit,
                         audited_collector):
     """The helper's call table, its collector execs and the processes and
@@ -889,7 +893,7 @@ def _assert_helper_tree(helper, pids, root, helper_pid, helper_exe, collector_ex
     assert all(c.name in HELPER_CALLS | {"kill"} for c in helper), [c for c in helper if c.name not in HELPER_CALLS | {"kill"}]
     # Exactly the pinned collector executable/verb, no additional argv and an
     # empty environment. Only archived captures use the old in-binary stub.
-    collectors = [c for c in helper if c.name in {"execve", "execveat"} and c.pid != helper_pid]
+    collectors = [c for c in _execs(helper) if c.pid != helper_pid]
     collector_path = collector_exe or helper_exe
     collector_verb = "__collect-v1" if collector_exe else "__collect-legacy-v1"
     assert len(collectors) <= collector_limit and all(fixed_exec(c, collector_path, collector_verb) for c in collectors), collectors
