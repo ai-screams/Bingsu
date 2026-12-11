@@ -9,6 +9,7 @@ import shlex
 import signal
 import subprocess
 import sys
+from typing import NamedTuple, Optional
 
 import pytest
 
@@ -1476,6 +1477,7 @@ def assert_acceptance_table(table, workflows, *, required_ids, required_gates=fr
             assert re.fullmatch(re.escape(f'{row["gate"]}.{row["clause"]}') + r"(?:-\w+)?", row["id"]), (row["id"], "id")
     steps = acceptance_evidence(workflows)
     commands = [(step, command) for step in steps for command in run_commands(step)]
+    ci = _CiContext(steps, commands, release_gates)
     for row in rows:
         target = row.get("target")
         path, name = row["test"].split("::", 1)
@@ -1485,20 +1487,40 @@ def assert_acceptance_table(table, workflows, *, required_ids, required_gates=fr
             assert (target == "pytest") == path.endswith(".py"), (row["id"], "target and file", target, path)
             assert path.endswith((".py", ".rs")), (row["id"], "test file", path)
         base = name.split("[", 1)[0] if path.endswith(".py") else name.rsplit("::", 1)[-1]
+        test = _RowTest(path, name, base, target)
         # Rows in table order, so the first broken row is the one reported.
         if path.endswith(".py"):
-            _assert_pytest_row(row, path, name, base, source, target, steps, commands, collected=collected,
-                               release_gates=release_gates)
+            _assert_pytest_row(row, test, source, ci, collected=collected)
         else:
-            _assert_rust_row(row, path, name, base, source, target, steps, commands, read=read,
-                             release_gates=release_gates)
+            _assert_rust_row(row, test, source, ci, read=read)
 
 
-def _assert_pytest_row(row, path, name, base, source, target, steps, commands, *, collected, release_gates):
+class _RowTest(NamedTuple):
+    """The test a row names: its file, its name in that file (`f[param]` for
+    pytest, `module::path::f` for Rust), the bare function name, and the
+    row's `target` column (None in the collector table)."""
+    path: str
+    name: str
+    base: str
+    target: Optional[str]
+
+
+class _CiContext(NamedTuple):
+    """The workflow steps every row is checked against, their run commands
+    as (step, command) pairs, and the gates whose rows count only evidence
+    from release cells."""
+    steps: list
+    commands: list
+    release_gates: frozenset
+
+
+def _assert_pytest_row(row, test, source, ci, *, collected):
     """A pytest row: one declaration of the test, its collection when given,
     and a CI job that runs a pytest selecting it and asserts its exact PASSED
     line (a prefix for historical collector rows)."""
     import ast
+    path, name, base, target = test
+    release = row.get("gate") in ci.release_gates
     found = [node for node in ast.walk(ast.parse(source))
              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == base]
     assert len(found) == 1, (row["id"], "test declaration", path, base)
@@ -1510,16 +1532,16 @@ def _assert_pytest_row(row, path, name, base, source, target, steps, commands, *
     # may select every parameter with a `grep -F` prefix.
     greps = [["grep", "-Fx"]] if target is not None else [["grep", "-F"], ["grep", "-Fx"]]
     evidence, hits = [], []
-    for step, command in commands:
+    for step, command in ci.commands:
         if command[:2] not in greps or command[2:3] != ["PASSED " + row["test"]]:
             continue
         log = command[3:]
         # The corresponding pytest must produce this asserted log in
         # the same matrix job, and actually select the file/directory.
-        for run_step, run in commands:
+        for run_step, run in ci.commands:
             cell = cell_pytest_selection(run) if run_step["_job"] == CELL_JOB else None
             if cell is not None and run_step["_job"] == step["_job"] and run[-1:] == log:
-                if not pytest_arguments_allowed(cell) or not cell_built_before(run_step, steps):
+                if not pytest_arguments_allowed(cell) or not cell_built_before(run_step, ci.steps):
                     continue
                 selected = cell
             elif (run_step["_job"] != step["_job"] or run[1:3] != ["-m", "pytest"] or
@@ -1533,7 +1555,7 @@ def _assert_pytest_row(row, path, name, base, source, target, steps, commands, *
             if platforms is None:
                 continue
             cells = None
-            if row.get("gate") in release_gates:
+            if release:
                 # 이것을 실패시키는 것: release 게이트 행을 debug 칸(또는 profile 축이 없는 job)의 증거로 받는 것.
                 cells = release_cells(step, run_step)
                 if cells is None:
@@ -1541,81 +1563,104 @@ def _assert_pytest_row(row, path, name, base, source, target, steps, commands, *
             if any(token in {path, row["test"]} or path.startswith(token.rstrip("/") + "/") for token in selected):
                 evidence.append((step, run_step, platforms))
                 hits.append(cells or set())
-    what = "no asserted CI pytest" + (" in release cells" if row.get("gate") in release_gates else "")
+    what = "no asserted CI pytest" + (" in release cells" if release else "")
     assert_platform_evidence(row, evidence, what)
-    if row.get("gate") in release_gates:
+    if release:
         assert_release_cells(row, hits)
 
 
-def _assert_rust_row(row, path, name, base, source, target, steps, commands, *, read, release_gates):
+def _assert_rust_row(row, test, source, ci, *, read):
     """A Rust row: its attributes (only the root fixture and cell tests may be
     ignored), a CI cargo test that selects its target, and a CI job that
     asserts its libtest `ok` line from that run."""
+    path, name, base, target = test
     platforms = row_platforms(row)
     attributes = rust_test_attributes(row, source, path, base, platforms)
-    ignored = any(re.match(r"\s*ignore\b", attr) for attr in attributes)
-    # A cgroup cell test runs only in the cell job, ignored elsewhere.
-    in_cell = ignored and target == "bin:bingsu" and [a.strip() for a in attributes].count(CELL_IGNORE) == 1
-    # The pre-existing privileged root fixture is deliberately isolated.
-    # No other acceptance row may become ignored, in either order.
-    assert not ignored or in_cell or (target is None and (row["id"], path, base) == (
-        "SEC-ROOT", "crates/bingsu-collect/src/limits.rs", "root_cannot_restore_limits_or_capabilities"
-    )), (row["id"], "ignored test")
+    ignored, in_cell = _rust_ignore_allowed(row, test, attributes)
     crate = path.split("/")[1]
     if target is None:
-        cargo_target, selection, module = _historical_rust_selection(row, path, name, base, crate, read)
+        cargo_target, selection, module = _historical_rust_selection(row, test, crate, read)
     else:
         cargo_target = target.split(":", 1)[-1]
         module = rust_libtest_module(row, source, path, name, target, read, platforms)
         selection = ["--lib"] if target == "lib" else ["--bin" if target.startswith("bin:") else "--test", cargo_target]
-    runnable = [run for _, run in commands if run[:2] == ["cargo", "test"] and "--no-run" not in run
+    runnable = [run for _, run in ci.commands if run[:2] == ["cargo", "test"] and "--no-run" not in run
                 and ["-p", crate] in [run[i:i+2] for i in range(len(run))]
                 and selection in [run[i:i + len(selection)] for i in range(len(run))]
                 and not any(v in run for v in ("--list", "--exact", "--ignored"))
                 and cargo_test_args_allowed(run, cargo_target)]
     assert runnable, (row["id"], "no CI cargo target", crate, selection)
-    label = "test " + module + base + " ... ok"
-    evidence, rust_hits = [], []
-    for step, grep in commands:
+
+    def runs_test(run_step, run):
+        if in_cell:
+            # Only the exact cell form, naming this test, from the bin's test executable.
+            # The job check comes first: cell_built_before raises StopIteration outside the cell job.
+            names = cell_rust_names(run) if run_step["_job"] == CELL_JOB else None
+            return names is not None and module + base in names and cell_built_before(run_step, ci.steps)
+        if ignored:
+            # The sudo form naming this test; tie the selected privileged binary to this cargo target.
+            return ("sudo" == run[0] and "$bin" in run and "--exact" in run and
+                    module + base in run and "--ignored" in run and
+                    any("--no-run" in c and selection in [c[i:i + 2] for i in range(len(c))]
+                        and ["-p", crate] in [c[i:i+2] for i in range(len(c))]
+                        for c in run_commands(run_step)))
+        return run in runnable
+
+    evidence, rust_hits = _rust_pass_pairs(row, ci, module + base, runs_test)
+    release = row.get("gate") in ci.release_gates
+    assert_platform_evidence(row, evidence, "no asserted CI Rust pass" + (" in release cells" if release else ""))
+    if release:
+        assert_release_cells(row, rust_hits)
+
+
+def _rust_ignore_allowed(row, test, attributes):
+    """Whether the row's test is ignored, and whether it is a cgroup cell
+    test; an ignored test that is neither a cell test nor the SEC-ROOT root
+    fixture fails here."""
+    ignored = any(re.match(r"\s*ignore\b", attr) for attr in attributes)
+    # A cgroup cell test runs only in the cell job, ignored elsewhere.
+    in_cell = ignored and test.target == "bin:bingsu" and [a.strip() for a in attributes].count(CELL_IGNORE) == 1
+    # The pre-existing privileged root fixture is deliberately isolated.
+    # No other acceptance row may become ignored, in either order.
+    assert not ignored or in_cell or (test.target is None and (row["id"], test.path, test.base) == (
+        "SEC-ROOT", "crates/bingsu-collect/src/limits.rs", "root_cannot_restore_limits_or_capabilities"
+    )), (row["id"], "ignored test")
+    return ignored, in_cell
+
+
+def _rust_pass_pairs(row, ci, libtest, runs_test):
+    """The evidence that `libtest` (`module::path::fn`) passed: each CI step
+    that greps its `... ok` line, paired with a run in the same job whose
+    `tee` wrote the log it reads, on platforms the row allows and with
+    `runs_test(run_step, run)` true. Returns those pairs and, for a release
+    gate row, the cells of every pair that runs in release cells alone,
+    counted before `runs_test` is asked."""
+    release = row.get("gate") in ci.release_gates
+    label = "test " + libtest + " ... ok"
+    evidence, hits = [], []
+    for step, grep in ci.commands:
         if not (grep[:2] in (["grep", "-F"], ["grep", "-Fx"]) and grep[2:3] == [label]):
             continue
-        for run_step, run in commands:
+        for run_step, run in ci.commands:
             if run_step["_job"] != step["_job"] or "tee" not in run or run[run.index("tee") + 1:] != grep[3:]:
                 continue
             platforms = acceptance_pair_allowed(row, step, run_step, run)
             if platforms is None:
                 continue
-            if row.get("gate") in release_gates:
+            if release:
                 if (cells := release_cells(step, run_step)) is None:
                     continue
-                rust_hits.append(cells)
-            if in_cell:
-                # Only the exact cell form, naming this test, from the bin's test executable.
-                names = cell_rust_names(run) if run_step["_job"] == CELL_JOB else None
-                if names is None or module + base not in names or not cell_built_before(run_step, steps):
-                    continue
-            elif ignored:
-                if not ("sudo" == run[0] and "$bin" in run and "--exact" in run and
-                        module + base in run and "--ignored" in run):
-                    continue
-                # Tie the selected privileged binary to this cargo target.
-                if not any("--no-run" in c and selection in [c[i:i + 2] for i in range(len(c))]
-                           and ["-p", crate] in [c[i:i+2] for i in range(len(c))]
-                           for c in run_commands(run_step)):
-                    continue
-            elif run not in runnable:
-                continue
-            evidence.append((step, run_step, platforms))
-    assert_platform_evidence(row, evidence, "no asserted CI Rust pass"
-                             + (" in release cells" if row.get("gate") in release_gates else ""))
-    if row.get("gate") in release_gates:
-        assert_release_cells(row, rust_hits)
+                hits.append(cells)
+            if runs_test(run_step, run):
+                evidence.append((step, run_step, platforms))
+    return evidence, hits
 
 
-def _historical_rust_selection(row, path, name, base, crate, read):
+def _historical_rust_selection(row, test, crate, read):
     """Rows without a `target` column (the collector table): the `--test`
     target and libtest module derived from the file, as these rows always
     were. Returns (cargo target, cargo selection, module prefix)."""
+    path, name, base, _ = test
     # These paths are included by an explicit native test target.
     cargo_target = {"crates/bingsu-collect/src/limits.rs": "startup",
                     "crates/bingsu-collect/src/landlock.rs": "startup",
