@@ -94,8 +94,9 @@ def mutation_cases(rows, *, runtime, linux):
     Linux-only tmpfile cases."""
     cases = []
 
-    def add(name, path, old, new, test, target="filter", binary=False):
-        cases.append(Mutation(name, path, old, new, test, target, binary))
+    def add(*fields, **named):
+        # Mutation's own fields and defaults, so its signature lives in one place.
+        cases.append(Mutation(*fields, **named))
 
     for module in ("filter", "landlock"):
         add("library exposes " + module, LIB, "#![forbid(unsafe_code)]",
