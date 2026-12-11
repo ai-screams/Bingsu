@@ -1119,6 +1119,12 @@ fn gitfile_home_never_becomes_a_read_rule() {
 fn corrupt_oversize_and_read_errors_are_not_no_risk() {
     for (path, bytes, expected) in [
         ("config", b"[broken".to_vec(), E::Io(libc::EINVAL)),
+        // A bad config line to git and, since gix-config 0.63, to the parser.
+        (
+            "config",
+            b"[core]\nbare extra\n".to_vec(),
+            E::Io(libc::EINVAL),
+        ),
         ("packed-refs", vec![b'x'; 262_145], E::Limit),
         ("packed-refs", b"invalid\n".to_vec(), E::Io(libc::EINVAL)),
         ("config", vec![b'x'; 65_537], E::Limit),

@@ -902,24 +902,26 @@ fn git_parser_observations() {
     }
 }
 
+// gix-config 0.63 takes one key a line, like git: the implicit kinds put each
+// key on its own line, up to `lines` lines with the trailing comment.
 fn bounded_config(kind: &str, sections: usize, lines: usize) -> Vec<u8> {
     let mut bytes = match kind {
-        "implicit" => [b"[x]".to_vec(), b"a ".repeat(git::config::WORD_LIMIT - 1)].concat(),
+        "implicit" => [b"[x]".to_vec(), b"a\n".repeat(lines - 1)].concat(),
         "implicit-sections" => {
             let mut b = (0..sections)
                 .map(|n| format!("[x{n}]"))
                 .collect::<String>()
                 .into_bytes();
-            b.extend_from_slice(&b"a ".repeat(git::config::WORD_LIMIT - sections));
+            b.extend_from_slice(&b"a\n".repeat(lines - 1));
             b
         }
         "distributed-implicit" => {
             let mut b = Vec::new();
-            let mut remaining = git::config::WORD_LIMIT - sections;
+            let mut remaining = lines - 1;
             for n in 0..sections {
                 b.extend_from_slice(format!("[x{n}]").as_bytes());
                 let keys = remaining.div_ceil(sections - n);
-                b.extend_from_slice(&b"a ".repeat(keys));
+                b.extend_from_slice(&b"a\n".repeat(keys));
                 remaining -= keys;
             }
             b
@@ -930,7 +932,7 @@ fn bounded_config(kind: &str, sections: usize, lines: usize) -> Vec<u8> {
                 .collect::<String>()
                 .into_bytes();
             b.extend_from_slice(b"[core]");
-            b.extend_from_slice(&b"a ".repeat(git::config::WORD_LIMIT - sections - 1));
+            b.extend_from_slice(&b"a\n".repeat(lines - 2));
             b.extend_from_slice(b"eol=");
             b.resize(budget::CONFIG_BYTES as usize, b'_');
             return b;
@@ -1050,7 +1052,7 @@ fn git_config_large_ordinary_parses_and_hostile_bulk_refuses() {
     // Quoted values and long lines after a short subsection header still fit:
     // only header subsection bytes are charged, up to the end of their line.
     // 이것을 실패시키는 것: quoted 계수를 줄 끝에서 끊지 않거나 '[' 없는 '"'부터 세는 것.
-    let line = [b"a a a a=\"".to_vec(), vec![b'!'; 54], b"\"\n".to_vec()].concat();
+    let line = [b"a=\"".to_vec(), vec![b'!'; 54], b"\"\n".to_vec()].concat();
     let quoted = [b"[a \"b\"]\n".to_vec(), line.repeat(1000)].concat();
     let mut m = meter();
     let (facts, counts) = allocation::measure(|| git::config::parse(&quoted, &mut m));
@@ -1074,6 +1076,36 @@ fn git_config_large_ordinary_parses_and_hostile_bulk_refuses() {
     let (result, counts) = allocation::measure(|| git::config::parse(&hostile, &mut m));
     assert!(matches!(result, Err(E::Limit)), "{result:?}");
     assert_eq!((entered.get(), counts.calls), (0, 0));
+}
+
+// gix-config 0.63 refuses what git calls a bad config line: a key followed by
+// anything but `=` or the line end, and a quoted value that ends in a
+// backslash at the end of the file. The whole file is then invalid; the
+// accepted neighbours of each shape still parse.
+// 이것을 실패시키는 것: gix-config를 0.62.2로 되돌리는 것(거부 다섯 행이 모두 Ok가 된다).
+#[test]
+fn git_config_refuses_bad_lines_like_git() {
+    for (bytes, valid) in [
+        (&b"[core]\nbare extra\n"[..], false),
+        (b"[core]\nbare # note\n", false),
+        (b"[core]\nbare ; note\n", false),
+        (b"[core]\nbare[other]\n", false),
+        (b"[core]\neol=\"lf\\", false),
+        (b"[core]\nbare\n", true),
+        (b"[core] bare\n", true),
+        (b"[core]\nbare = true # note\n", true),
+        (b"[core]\nbare\n[other]\n", true),
+        (b"[core]\neol=lf\\", true),
+    ] {
+        let mut m = meter();
+        let facts = git::config::parse(bytes, &mut m);
+        let text = String::from_utf8_lossy(bytes);
+        if valid {
+            assert!(facts.is_ok(), "{text:?}: {facts:?}");
+        } else {
+            assert!(matches!(facts, Err(INVALID)), "{text:?}: {facts:?}");
+        }
+    }
 }
 
 // Value and header words and '[' in values are not charged as keys or
@@ -1252,20 +1284,25 @@ fn git_parser_charges_cover_counted_peak() {
         }
     }
     // gix keeps one doubling event Vec per section and copies it whole at the
-    // next header (front matter: into a power-of-two SmallVec). `a a a a=`
-    // keeps 9 events per line, so lines sweep the 8,192-slot growth edge and
-    // the scan maximum, with and without a following header or a parse error.
-    // 이것을 실패시키는 것: 예약을 11 * 64 KiB나 한 Vec(EVENT_SLOTS) 몫으로 줄이는 것.
+    // next header (front matter: into a power-of-two SmallVec). `a=` keeps 3
+    // events per line (name, separator, value), so lines sweep the 2,048-slot
+    // growth edge and the line limit, with and without a following header or
+    // a parse error.
+    // 이것을 실패시키는 것: front matter의 collect 몫에서 `+ front`를 빼는 것, section의
+    // NPOT 몫을 빼는 것, EVENT_BYTES를 48로 줄이는 것.
     let mut max_section = 0;
     let mut max_front = 0;
-    let keys = |lines: usize| b"a a a a=\n".repeat(lines);
+    let keys = |lines: usize| b"a=\n".repeat(lines);
+    // Earlier fuzz findings put several implicit keys on one line. gix-config
+    // 0.63 refuses the second key, like git; what it allocated before that
+    // stays within the charge.
     let mut shapes: Vec<(String, Vec<u8>)> = vec![
         (
-            "repro".into(),
+            "repro/bad".into(),
             [b"[a]\n".to_vec(), b" k".repeat(4000), b"\n[a]\n".to_vec()].concat(),
         ),
         (
-            "fuzz".into(),
+            "fuzz/bad".into(),
             [b"[a]\n".repeat(7), b" k".repeat(2487), b"\n[a]\n".repeat(8)].concat(),
         ),
     ];
@@ -1302,31 +1339,31 @@ fn git_parser_charges_cover_counted_peak() {
         ));
     }
     // Scan skips words and '[' after a key's '=' on the same line. Each shape
-    // hides keys where a wrong value state would skip them, past the 8,192
-    // event edge so an undercount shrinks the reservation below the peak.
-    // 이것을 실패시키는 것: 줄 끝에서 value 상태를 끝내지 않거나, header의 '['·'"'·'\\'
-    // 전환을 빼 header 안 '='를 구분자로 보는 것.
+    // hides keys where a wrong value state would skip them, one `k=` a line
+    // and past the 2,048 event edge.
+    // 이것을 실패시키는 것: value를 줄 끝에서 끝내지 않는 것(이 시험과 mixed 행), header의
+    // '[' 전환을 빼 header 안 '='를 구분자로 보는 것(subsection 행).
     let keys_line = |prefix: &str, keys: usize, end: &str| {
-        format!("{prefix}{}{end}", " k".repeat(keys)).into_bytes()
+        format!("{prefix}{}", format!(" k={end}").repeat(keys)).into_bytes()
     };
     let hidden: [(&str, Vec<u8>); 13] = [
-        ("header-keys", keys_line("[a]", 14, "\n").repeat(255)),
-        ("header-eq", keys_line("[a \"x=y\"]", 13, "\n").repeat(255)),
+        ("header-keys", keys_line("[a]", 4, "\n").repeat(255)),
+        ("header-eq", keys_line("[a \"x=y\"]", 4, "\n").repeat(255)),
         (
             "header-escape",
-            keys_line("[a \"\\\"]=\\\"\"]", 13, "\n").repeat(255),
+            keys_line("[a \"\\\"]=\\\"\"]", 4, "\n").repeat(255),
         ),
         (
             "header-comment",
-            keys_line("[a \"=;#\"]", 14, "\n").repeat(255),
+            keys_line("[a \"=;#\"]", 4, "\n").repeat(255),
         ),
         (
             "after-value",
             [
                 b"[a]\n".to_vec(),
-                [b"k=v\n".to_vec(), keys_line("", 10, "\n")]
+                [b"k=v\n".to_vec(), keys_line("", 2, "\n")]
                     .concat()
-                    .repeat(372),
+                    .repeat(340),
             ]
             .concat(),
         ),
@@ -1334,9 +1371,9 @@ fn git_parser_charges_cover_counted_peak() {
             "after-value-crlf",
             [
                 b"[a]\r\n".to_vec(),
-                [b"k = \"q=;#[x]\"\r\n".to_vec(), keys_line("", 10, "\r\n")]
+                [b"k = \"q=;#[x]\"\r\n".to_vec(), keys_line("", 2, "\r\n")]
                     .concat()
-                    .repeat(372),
+                    .repeat(340),
             ]
             .concat(),
         ),
@@ -1344,7 +1381,7 @@ fn git_parser_charges_cover_counted_peak() {
             "bracket-value",
             [
                 b"[a]\n".to_vec(),
-                [b"k=[::1]:22\n".to_vec(), keys_line(" k k [b]", 8, "\n")]
+                [b"k=[::1]:22\n k=\n".to_vec(), keys_line("[b]", 2, "\n")]
                     .concat()
                     .repeat(254),
             ]
@@ -1357,9 +1394,9 @@ fn git_parser_charges_cover_counted_peak() {
             "even-backslash",
             [
                 b"[a]\n".to_vec(),
-                [b"k=v\\\\\n".to_vec(), keys_line("", 10, "\n")]
+                [b"k=v\\\\\n".to_vec(), keys_line("", 2, "\n")]
                     .concat()
-                    .repeat(372),
+                    .repeat(340),
             ]
             .concat(),
         ),
@@ -1367,9 +1404,9 @@ fn git_parser_charges_cover_counted_peak() {
             "even-backslash-crlf",
             [
                 b"[a]\r\n".to_vec(),
-                [b"k=v\\\\\r\n".to_vec(), keys_line("", 10, "\r\n")]
+                [b"k=v\\\\\r\n".to_vec(), keys_line("", 2, "\r\n")]
                     .concat()
-                    .repeat(372),
+                    .repeat(340),
             ]
             .concat(),
         ),
@@ -1377,9 +1414,9 @@ fn git_parser_charges_cover_counted_peak() {
             "comment-backslash",
             [
                 b"[a]\n".to_vec(),
-                [b"k=v # c\\\n".to_vec(), keys_line("", 10, "\n")]
+                [b"k=v # c\\\n".to_vec(), keys_line("", 2, "\n")]
                     .concat()
-                    .repeat(372),
+                    .repeat(340),
             ]
             .concat(),
         ),
@@ -1387,9 +1424,9 @@ fn git_parser_charges_cover_counted_peak() {
             "quoted-comment-backslash",
             [
                 b"[a]\n".to_vec(),
-                [b"k = \"a\" ; \\\n".to_vec(), keys_line("", 10, "\n")]
+                [b"k = \"a\" ; \\\n".to_vec(), keys_line("", 2, "\n")]
                     .concat()
-                    .repeat(372),
+                    .repeat(340),
             ]
             .concat(),
         ),
@@ -1397,17 +1434,17 @@ fn git_parser_charges_cover_counted_peak() {
             "key-comment-backslash",
             [
                 b"[a]\n".to_vec(),
-                [b"; k=v\\\n".to_vec(), keys_line("", 10, "\n")]
+                [b"; k=v\\\n".to_vec(), keys_line("", 2, "\n")]
                     .concat()
-                    .repeat(372),
+                    .repeat(340),
             ]
             .concat(),
         ),
         (
             "front-after-value",
-            [b"k=v\n".to_vec(), keys_line("", 10, "\n")]
+            [b"k=v\n".to_vec(), keys_line("", 2, "\n")]
                 .concat()
-                .repeat(372),
+                .repeat(340),
         ),
     ];
     for (name, body) in hidden {
@@ -1435,40 +1472,32 @@ fn git_parser_charges_cover_counted_peak() {
     shapes.push((
         "header-words/quoted-256".into(),
         (0..256)
-            .map(|i| format!("[a \"\\\"{i}{}\"] k k\n", long_name(40).join(" ")))
+            .map(|i| format!("[a \"\\\"{i}{}\"] k=\n", long_name(40).join(" ")))
             .collect::<String>()
             .into_bytes(),
     ));
-    // Front-matter events (2 per implicit key here) stay in their SmallVec
+    // Front-matter events (3 per `k=` line here) stay in their SmallVec
     // while a later section's Vec
     // doubles or is copied at the next header, so the two are charged apart.
-    // 이것을 실패시키는 것: front matter와 section 이벤트를 2 * NPOT(전체) 하나로 다시 합치는 것.
-    let implicit = |keys: usize| {
-        (0..keys.div_ceil(40))
-            .map(|line| {
-                "k ".repeat((keys - line * 40).min(40))
-                    .trim_end()
-                    .to_owned()
-                    + "\n"
-            })
-            .collect::<String>()
-            .into_bytes()
-    };
+    // gix-config 0.63에서는 둘을 2 * NPOT(전체) 하나로 합쳐도 이 행들이 실패하지 않는다:
+    // 줄당 키가 하나라 예약이 줄당 4, 실제 이벤트가 줄당 3이다. 0.62.2에서는 실패했다.
+    let implicit = |keys: usize| b"k=\n".repeat(keys);
+    // The fuzz finding used several implicit keys a line: refused since 0.63.
     shapes.push((
-        "front-then-section/fuzz".into(),
+        "front-then-section/fuzz/bad".into(),
         include_bytes!("../../../fuzz/collector/seeds/config-front-matter-then-section.bin")
             .to_vec(),
     ));
     for (front, section, prior) in [
-        (550, 1450, 0),
-        (257, 700, 0),
-        (1025, 3000, 0),
-        (513, 1500, 1),
-        (129, 350, 3),
+        (86, 600, 0),
+        (171, 683, 0),
+        (342, 680, 0),
+        (171, 500, 1),
+        (43, 117, 3),
     ] {
         let mut bytes = implicit(front);
         for _ in 0..prior {
-            bytes.extend_from_slice(b"[p]\nk k\n");
+            bytes.extend_from_slice(b"[p]\nk=\n");
         }
         bytes.extend_from_slice(b"[a]\n");
         bytes.extend(implicit(section));
@@ -1515,7 +1544,7 @@ fn git_parser_charges_cover_counted_peak() {
                 .into_bytes(),
         ));
     }
-    for lines in [910, 911, 1020] {
+    for lines in [682, 683, 1020] {
         for (tail, suffix) in [("end", &b""[..]), ("header", b"[a]\n"), ("bad", b"[a]\n~")] {
             shapes.push((
                 format!("section/{lines}/{tail}"),
@@ -1536,20 +1565,21 @@ fn git_parser_charges_cover_counted_peak() {
             counts.peak as u64 <= charged,
             "{name}: {counts:?} > {charged}"
         );
-        let max = if name.starts_with("front") {
-            &mut max_front
-        } else {
-            &mut max_section
-        };
-        *max = (*max).max(counts.peak);
+        // Only the line sweep's own rows count toward the two maxima.
+        if name.starts_with("front/") {
+            max_front = max_front.max(counts.peak);
+        } else if name.starts_with("section/") {
+            max_section = max_section.max(counts.peak);
+        }
         if counts.peak > max_config.0 {
             max_config = (counts.peak, name);
         }
     }
     // The sweep must reach both copy peaks, not only the last Vec growth
-    // (21 * 64 KiB). 이것을 실패시키는 것: 뒤 header 행이나 front matter 행을 빼는 것.
-    assert!(max_section > budget::CONFIG_BYTES as usize * 43 / 2);
-    assert!(max_front > budget::CONFIG_BYTES as usize * 27);
+    // (4,096 slots, 3.5 * 64 KiB). 이것을 실패시키는 것: 뒤에 header가 오는 행(header·bad)이나
+    // front matter 행을 빼는 것.
+    assert!(max_section > budget::CONFIG_BYTES as usize * 6);
+    assert!(max_front > budget::CONFIG_BYTES as usize * 7);
     // Both repository files are loaded together, but neither gix File survives.
     let fixture = Fixture::new();
     let bytes = keys(1020);

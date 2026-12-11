@@ -233,11 +233,14 @@ pub(crate) const CLASS_BYTES: usize = 24;
 /// every few hundred patterns.
 const MATCH_CHECK_UNITS: usize = 65_536;
 /// The match loops below follow these releases' search order. The cap costs
-/// above were measured one release earlier, with the same matching code.
+/// above were measured on earlier releases with the same matching code:
+/// against gix-glob 0.29.1, gix-ignore 0.24.1 and gix-attributes 0.37.1 the
+/// last two are unchanged and gix-glob only rewrote how wildmatch skips a
+/// `[:class:]` name.
 pub(crate) const GIX_MATCH_VERSIONS: [(&str, &str); 3] = [
-    ("gix-glob", "0.29.1"),
-    ("gix-ignore", "0.24.1"),
-    ("gix-attributes", "0.37.1"),
+    ("gix-glob", "0.30.0"),
+    ("gix-ignore", "0.25.0"),
+    ("gix-attributes", "0.38.0"),
 ];
 
 /// Lines of one attribute file matched by one call, and its weight.

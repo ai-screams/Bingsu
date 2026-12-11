@@ -18,9 +18,9 @@ ALLOWLIST = ROOT / "crates/bingsu-collect/dependencies.allowlist.tsv"
 TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu",
            "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl",
            "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnu")
-GIT_PINS = {"gix-index": "0.58.0", "gix-pack": "0.77.0", "gix-object": "0.66.1",
-            "gix-config": "0.62.2", "gix-ref": "0.69.1", "gix-ignore": "0.24.1",
-            "gix-attributes": "0.37.1", "gix-revwalk": "0.38.0",
+GIT_PINS = {"gix-index": "0.59.0", "gix-pack": "0.78.0", "gix-object": "0.67.0",
+            "gix-config": "0.63.0", "gix-ref": "0.70.0", "gix-ignore": "0.25.0",
+            "gix-attributes": "0.38.0", "gix-revwalk": "0.39.0",
             "gix-utils": "0.5.3", "gix-error": "0.5.3", "gix-zlib": "0.4.1"}
 # Required by the lower crates themselves; nothing here enables them.
 GIT_FEATURES = {"gix-object": "sha1", "gix-utils": "bstr,interrupt,progress", "gix-error": "bstr"}

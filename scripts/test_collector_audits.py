@@ -350,7 +350,7 @@ def test_collector_git_dependency_features_are_exact(tmp_path):
         shutil.copyfile(ROOT / relative, dest)
     workspace = tmp_path / "Cargo.toml"
     original = workspace.read_text().replace("\r\n", "\n")
-    for before, after in [('"=0.58.0"', '"0.58.0"'),
+    for before, after in [('"=0.59.0"', '"0.59.0"'),
                           ('default-features = false', 'default-features = true'),
                           ('features = ["sha1"]', 'features = ["sha1", "sha256"]')]:
         try:
@@ -488,7 +488,7 @@ def test_c1_ci_requires_every_shipped_link_and_msrv():
         meta, msrv = security.workflow_job(text, "collector-msrv")
         assert meta["if"][0] == "needs.detect.outputs.rust == 'true'"
         assert "continue-on-error" not in meta
-        assert "toolchain: 1.88.0" in text
+        assert "toolchain: 1.95.0" in text
         assert any(security.run_commands(step) == [["cargo", "build", "--locked", "-j", "2", "-p", "bingsu", "-p", "bingsu-prompt", "-p", "bingsu-collect"]]
                    and "if" not in step and "continue-on-error" not in step for step in msrv)
 
@@ -497,7 +497,7 @@ def test_c1_ci_requires_every_shipped_link_and_msrv():
         ("--unstripped-dir", "--unchecked"), ("--strip", "--unchecked"),
         (", macos-latest", ""),
         ('"target/$triple/release/bingsu-collect"', '"unshipped"'),
-        ("toolchain: 1.88.0", "toolchain: stable"),
+        ("toolchain: 1.95.0", "toolchain: stable"),
         ("test_security_table_resource_failures_preserve_front[exec]", "unrun_exec"),
         ("      - name: Product imports and matching deployment pair", "      - if: runner.os == 'macOS'\n        name: Product imports and matching deployment pair"),
     ):

@@ -118,7 +118,7 @@ jobs:
       - run: cargo clippy -j 2 -p bingsu -p bingsu-prompt -p bingsu-collect --all-targets --target x86_64-unknown-linux-musl -- -D warnings
 
   collector-msrv:
-    name: Collector deployment MSRV (1.88)
+    name: Collector deployment MSRV
     needs: detect
     if: needs.detect.outputs.rust == 'true'
     runs-on: ubuntu-24.04
@@ -129,7 +129,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
-          toolchain: 1.88.0
+          toolchain: 1.95.0
       # 이것을 실패시키는 것: 제품이나 전이 의존성이 MSRV보다 새 문법/API를 쓰는 것.
       - run: cargo build --locked -j 2 -p bingsu -p bingsu-prompt -p bingsu-collect
 

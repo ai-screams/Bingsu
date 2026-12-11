@@ -1,7 +1,7 @@
 # The prompt path never derives anything from the environment.
 # Only init::trusted_env may read it, with an
 # explicit #[expect(clippy::disallowed_methods, reason = ...)].
-# The deployment MSRV is 1.88 for Git dependencies. Keep existing 1.85 source
+# The deployment MSRV is 1.95 for Git dependencies. Keep existing 1.85 source
 # idioms (including shared core/test code); do not rewrite the prompt TCB solely
 # for newer-syntax suggestions. All forbidden methods/types/macros still apply.
 msrv = "1.85"
