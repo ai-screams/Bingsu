@@ -134,7 +134,7 @@ pub fn from_loaded(
             };
         }
     };
-    let mut round = Round {
+    let mut state = FixedPoint {
         loaded,
         skip: Vec::new(),
         // What earlier rounds said about the sources they dropped: kept, so
@@ -142,17 +142,19 @@ pub fn from_loaded(
         dropped_notes: Vec::new(),
     };
     loop {
-        let pass = round.run_round(auto);
-        let drop = round.shape_sources(&pass.diags);
-        if drop.is_empty() {
-            return round.finish(pass);
+        let pass = state.pass(auto);
+        let to_drop = state.shape_sources(&pass.diags);
+        if to_drop.is_empty() {
+            return state.finish(pass);
         }
-        round.drop_subgraphs(drop, pass.diags);
+        state.drop_subgraphs(to_drop, pass.diags);
     }
 }
 
-/// What carries over from one round of the fixed point to the next.
-struct Round {
+/// The state of the search for a fixed point: what carries over from one
+/// round to the next. Each round drops the shape-only sources that hold an
+/// error and merges again, until a round drops none.
+struct FixedPoint {
     loaded: LoadReport,
     skip: Vec<SourceId>,
     dropped_notes: Vec<Diagnostic>,
@@ -166,8 +168,9 @@ struct Pass {
     compiled: Option<CompiledConfig>,
 }
 
-impl Round {
-    fn run_round(&self, auto: Mode) -> Pass {
+impl FixedPoint {
+    /// One round over the sources not in `skip`.
+    fn pass(&self, auto: Mode) -> Pass {
         let loaded = &self.loaded;
         let full = merge(loaded, &self.skip, &|path| keys::slot(path));
         let untrusted: Vec<SourceId> = loaded
@@ -206,24 +209,24 @@ impl Round {
     /// Errors placed in a shape-only source: drop it (and what it brought
     /// in) and merge again.
     fn shape_sources(&self, diags: &[Diagnostic]) -> Vec<SourceId> {
-        let mut drop = Vec::new();
+        let mut to_drop = Vec::new();
         for d in diags.iter().filter(|d| d.severity() == Severity::Error) {
             if let Some(id) = source_of(d) {
                 let shape = self
                     .loaded
                     .get(id)
                     .is_some_and(|f| f.trust == Trust::ShapeOnly);
-                if shape && !self.skip.contains(&id) && !drop.contains(&id) {
-                    drop.push(id);
+                if shape && !self.skip.contains(&id) && !to_drop.contains(&id) {
+                    to_drop.push(id);
                 }
             }
         }
-        drop
+        to_drop
     }
 
     /// Nothing left to drop: this round's result is the report.
     fn finish(self, pass: Pass) -> ConfigReport {
-        let Round {
+        let FixedPoint {
             mut loaded,
             skip,
             dropped_notes,
@@ -270,10 +273,10 @@ impl Round {
     /// Drops each chosen source and the files placed through it, keeping
     /// what the round said about them. `dropped_notes` order is kept: the
     /// report's stable sort keeps the first of equal entries.
-    fn drop_subgraphs(&mut self, drop: Vec<SourceId>, diags: Vec<Diagnostic>) {
+    fn drop_subgraphs(&mut self, to_drop: Vec<SourceId>, diags: Vec<Diagnostic>) {
         let loaded = &self.loaded;
         let mut gone: Vec<SourceId> = Vec::new();
-        for id in drop {
+        for id in to_drop {
             for k in below(&loaded.files, id) {
                 // A trusted file is never dropped through another's error.
                 if loaded.get(k).is_some_and(|f| f.trust != Trust::Executable)

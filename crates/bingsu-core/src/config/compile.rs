@@ -361,7 +361,7 @@ fn builtin_setup(r: &MTable) -> Vec<Setup> {
 /// values derived from it once, read only.
 struct VariantContext<'a> {
     r: &'a MTable,
-    options: &'a StyleOptions,
+    options: StyleOptions,
     off: &'a BTreeSet<&'a str>,
     texts: &'a [&'a str],
     base_preset: &'a str,
@@ -430,13 +430,12 @@ fn draws_required_segment(
 /// the keys are pushed in decides which of equal ones it names: keep it.
 fn blamed_keys<'a>(
     lay: &'a Layout,
-    r: &'a MTable,
-    options: &StyleOptions,
+    cx: &VariantContext<'a>,
     p: &str,
     preset_node: Option<&'a MNode>,
-    template: Option<&'a MNode>,
     layout_lines: &[LineLayout<'_>],
 ) -> Vec<&'a MNode> {
+    let (r, template) = (cx.r, lay.template.as_ref());
     let mut involved: Vec<&'a MNode> = lay.lines.iter().flat_map(|l| l.nodes.iter()).collect();
     involved.extend(preset_node);
     involved.extend(template);
@@ -456,7 +455,7 @@ fn blamed_keys<'a>(
             // its earlier guard for lines of two or more blocks; the other
             // keys have none, since two lines of one block a side stay far
             // under the length cap.
-            let o = options.over(pr.options);
+            let o = cx.options.over(pr.options);
             let block = o.body == Some(Body::Block);
             if block {
                 involved.extend(get(r, &["style", "outer_end"]));
@@ -478,23 +477,24 @@ fn blamed_keys<'a>(
 }
 
 /// Notes for a written template: the style keys and lines it replaces, then
-/// the lines a band's own template replaces. Pushed in that order.
+/// the lines a band's own template replaces. Pushed in that order. `bt` is
+/// the band's table (`lay.table`), `template` the template in effect.
 fn template_notes(
     lay: &Layout,
-    r: &MTable,
-    options: &StyleOptions,
-    template: Option<&MNode>,
+    bt: Option<&MTable>,
+    cx: &VariantContext<'_>,
+    template: &MNode,
     where_: Place,
-    widths: &[WidthRun],
     notes: &mut Vec<Diagnostic>,
 ) {
+    let r = cx.r;
     // Lines or options written next to a template are not used:
     // say so, never drop them in silence.
-    if *options != StyleOptions::default() || lay.lines.iter().any(|l| l.written) {
+    if cx.options != StyleOptions::default() || lay.lines.iter().any(|l| l.written) {
         // When the template is the built-in `narrow` one, the user wrote no
         // template: point at the style keys and lines they did write.
-        let place = match template.map(|n| n.origin.source) {
-            Some(SourceId(0)) => {
+        let place = match template.origin.source {
+            SourceId(0) => {
                 let mut keys: Vec<&MNode> = lay
                     .lines
                     .iter()
@@ -517,12 +517,8 @@ fn template_notes(
     // A band's own template also draws in place of the lines it
     // takes from `[layout]`: never in silence either.
     // 이것을 실패시키는 것: 구간이 물려받은 기본 템플릿(자기 것 아님)에 내는 것(N501이 기본 레이아웃에서 이미 알림).
-    if let Some(own) = lay
-        .table
-        .as_ref()
-        .and_then(|bt| get(bt, &["style", "template"]))
-    {
-        notes.extend(band_replaces_lines(lay, own, widths));
+    if let Some(own) = bt.and_then(|bt| get(bt, &["style", "template"])) {
+        notes.extend(band_replaces_lines(lay, own, cx.widths));
     }
 }
 
@@ -542,7 +538,7 @@ fn compile_variant(
         off,
         texts,
         base_preset,
-        widths,
+        ..
     } = *cx;
     let bt = lay.table.as_ref();
     let preset_node = bt
@@ -568,18 +564,18 @@ fn compile_variant(
         .iter()
         .map(|(a, b)| LineLayout { left: a, right: b })
         .collect();
-    let involved = blamed_keys(lay, r, options, p, preset_node, template, &layout_lines);
+    let involved = blamed_keys(lay, cx, p, preset_node, &layout_lines);
     let where_ = blame(&involved);
-    let text = match template.map(|n| &n.value) {
-        Some(MValue::Scalar(Value::Str(t))) => {
-            template_notes(lay, r, options, template, where_, widths, notes);
+    let text = match template.map(|n| (n, &n.value)) {
+        Some((node, MValue::Scalar(Value::Str(t)))) => {
+            template_notes(lay, bt, cx, node, where_, notes);
             // A `custom/…` reference that is not drawn (turned off, or
             // undeclared, which W408 names) goes alone; the rest compiles.
             without_hidden(t, off, texts)
         }
         _ => {
             let pr = preset(p).ok_or_else(|| vec![bad(where_, "style.preset", p, "a preset")])?;
-            generate(pr, options, &layout_lines)
+            generate(pr, &options, &layout_lines)
                 .map_err(|_| vec![bad(where_, "layout", "", "a layout that fits a template")])?
         }
     };
@@ -659,7 +655,7 @@ pub fn compile(
     let mut mask = 0u32;
     let cx = VariantContext {
         r,
-        options: &options,
+        options,
         off: &off,
         texts: &texts,
         base_preset,
