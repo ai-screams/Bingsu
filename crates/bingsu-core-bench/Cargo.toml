@@ -31,7 +31,7 @@ bingsu-match = { path = "../bingsu-match" }
 # The runner binary must have the same version (job icount installs
 # gungraun-runner 0.20.0).
 [target.'cfg(unix)'.dev-dependencies]
-gungraun = "=0.20.0"
+gungraun = "=0.20.1"
 
 # One bench target (binary) per module group: in one binary, adding a bench
 # changed how shared generic code was inlined and moved the counts of the
