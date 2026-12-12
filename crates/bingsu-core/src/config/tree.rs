@@ -7,8 +7,10 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use toml::de::{DeTable, DeValue};
+use toml_parser::decoder::Encoding;
 use toml_parser::lexer::TokenKind;
-use toml_parser::parser::{Event, EventKind, RecursionGuard};
+use toml_parser::parser::{Event, EventKind, EventReceiver, RecursionGuard};
+use toml_parser::{ErrorSink, Span as TokenSpan};
 
 /// Per file.
 pub const FILE_BYTES_MAX: usize = 256 * 1024;
@@ -239,6 +241,7 @@ fn table(
 /// recursive values. The event parser's guard bounds its own call stack;
 /// our combined count additionally includes dotted keys and table headers.
 /// A malformed key/value separator therefore cannot hide an opening brace.
+/// The events arrive through `Tap`, as the parser emits them.
 #[derive(Default)]
 struct Scan {
     too_deep: Option<usize>,
@@ -295,6 +298,96 @@ impl Scan {
     }
 }
 
+/// Hands `Scan` every event as the event parser emits it and lets the
+/// parser's guard decide only whether an array or inline table may be
+/// entered. The guard does not sit between the parser and the scan: it may
+/// replace what it forwards (from toml_parser 1.1.7 it turns the keys and
+/// key separators past its limit into error events and carries its key count
+/// across a line that has no `=`), and the scan must count every key piece.
+struct Tap<'a> {
+    scan: &'a mut Scan,
+    guard: RecursionGuard<'a>,
+}
+
+impl<'a> Tap<'a> {
+    /// `sink` takes what the guard forwards; nothing reads it.
+    fn new(scan: &'a mut Scan, sink: &'a mut ()) -> Self {
+        Self {
+            scan,
+            guard: RecursionGuard::new(sink, NESTING_MAX),
+        }
+    }
+
+    fn see(&mut self, kind: EventKind, encoding: Option<Encoding>, span: TokenSpan) {
+        self.scan.event(Event::new_unchecked(kind, encoding, span));
+    }
+}
+
+impl EventReceiver for Tap<'_> {
+    fn std_table_open(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::StdTableOpen, None, span);
+    }
+    fn std_table_close(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::StdTableClose, None, span);
+    }
+    fn array_table_open(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::ArrayTableOpen, None, span);
+    }
+    fn array_table_close(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::ArrayTableClose, None, span);
+    }
+    // The guard counts depth on these four calls alone, so it gets each of
+    // them (also the closes that recovery makes up) and nothing else.
+    fn inline_table_open(&mut self, span: TokenSpan, error: &mut dyn ErrorSink) -> bool {
+        self.see(EventKind::InlineTableOpen, None, span);
+        self.guard.inline_table_open(span, error)
+    }
+    fn inline_table_close(&mut self, span: TokenSpan, error: &mut dyn ErrorSink) {
+        self.see(EventKind::InlineTableClose, None, span);
+        self.guard.inline_table_close(span, error);
+    }
+    fn array_open(&mut self, span: TokenSpan, error: &mut dyn ErrorSink) -> bool {
+        self.see(EventKind::ArrayOpen, None, span);
+        self.guard.array_open(span, error)
+    }
+    fn array_close(&mut self, span: TokenSpan, error: &mut dyn ErrorSink) {
+        self.see(EventKind::ArrayClose, None, span);
+        self.guard.array_close(span, error);
+    }
+    fn simple_key(
+        &mut self,
+        span: TokenSpan,
+        encoding: Option<Encoding>,
+        _error: &mut dyn ErrorSink,
+    ) {
+        self.see(EventKind::SimpleKey, encoding, span);
+    }
+    fn key_sep(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::KeySep, None, span);
+    }
+    fn key_val_sep(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::KeyValSep, None, span);
+    }
+    fn scalar(&mut self, span: TokenSpan, encoding: Option<Encoding>, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::Scalar, encoding, span);
+    }
+    fn value_sep(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::ValueSep, None, span);
+    }
+    fn whitespace(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::Whitespace, None, span);
+    }
+    fn comment(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::Comment, None, span);
+    }
+    fn newline(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::Newline, None, span);
+    }
+    fn error(&mut self, span: TokenSpan, _error: &mut dyn ErrorSink) {
+        self.see(EventKind::Error, None, span);
+    }
+}
+
 fn scan(text: &str) -> Scan {
     let tokens = toml_parser::Source::new(text).lex().into_vec();
     let mut scan = Scan::default();
@@ -325,9 +418,9 @@ fn scan(text: &str) -> Scan {
             _ => {}
         }
     }
-    let mut receive = |event| scan.event(event);
-    let mut guard = RecursionGuard::new(&mut receive, NESTING_MAX);
-    toml_parser::parser::parse_document(&tokens, &mut guard, &mut ());
+    let mut sink = ();
+    let mut tap = Tap::new(&mut scan, &mut sink);
+    toml_parser::parser::parse_document(&tokens, &mut tap, &mut ());
     scan
 }
 
@@ -783,6 +876,111 @@ mod tests {
         assert!(parse(arrays(100_000).as_bytes()).is_err());
         let dotted = alloc::format!("{} = 1\n", ["a"; 2000].join("."));
         deep(&dotted);
+    }
+
+    // 점 키의 깊이는 파서의 guard가 손대기 전의 키와 점으로 센다. toml_parser 1.1.7의 guard는 한도를 넘는
+    // 키와 점을 오류 이벤트로 바꿔 넘기고, 키 개수를 `=`나 표 머리 끝에서만 0으로 돌린다. guard 뒤에서 세면
+    // 뿌리의 34조각 이상 점 키와 `=` 없는 키 줄 뒤의 깊은 표 머리를 훑기가 놓친다.
+    // 이것을 실패시키는 것: 훑기가 guard 뒤의 이벤트를 받는 것(뿌리 34·81·82·2000조각과 `=` 없는 줄 뒤의
+    // 머리가 훑기를 통과), 점을 하나 덜 세거나 더 세는 것(33·32조각 경계와 위치가 어긋남), 표 머리나 인라인
+    // 표의 단을 점 키에 더하지 않는 것, 깊이를 넘긴 점이 아닌 다른 곳을 위치로 내는 것.
+    #[test]
+    fn dotted_key_depth_is_counted_before_the_parser_guard() {
+        let keys = |n: usize| vec!["a"; n].join(".");
+        // The one error is `TooDeep` at the dot that goes over, for the scan alone and the whole parse.
+        let deep = |src: &str, at: usize| {
+            assert_eq!(too_deep(src), Some(at), "scan: {src:.60}");
+            let at = at as u32;
+            let expected = SyntaxError {
+                span: Span {
+                    start: at,
+                    end: at + 1,
+                },
+                kind: SyntaxErrorKind::TooDeep,
+            };
+            assert_eq!(parse(src.as_bytes()), Err(vec![expected]), "{src:.60}");
+            assert_eq!(&src[at as usize..at as usize + 1], ".", "{src:.60}");
+        };
+        let shallow = |src: &str| {
+            assert!(too_deep(src).is_none(), "scan: {src:.60}");
+            assert!(parse(src.as_bytes()).is_ok(), "{src:.60}");
+        };
+        // `above` levels are open where the key starts; piece k + 1 is level above + k,
+        // so the dot after piece (33 - above) goes over.
+        let over = |prefix: &str, above: usize| prefix.len() + 2 * (33 - above) - 1;
+        // At the root: 33 pieces are 32 levels.
+        shallow(&alloc::format!("{} = 1\n", keys(33)));
+        for n in [34, 81, 82, 2000] {
+            deep(&alloc::format!("{} = 1\n", keys(n)), over("", 0));
+        }
+        // Under a header and inside an inline table one level is already open.
+        for (prefix, suffix) in [("[t]\n", " = 1\n"), ("x = { ", " = 1 }\n")] {
+            shallow(&alloc::format!("{prefix}{}{suffix}", keys(32)));
+            for n in [33, 34, 81, 82] {
+                let src = alloc::format!("{prefix}{}{suffix}", keys(n));
+                deep(&src, over(prefix, 1));
+            }
+        }
+        // Quoted and multibyte pieces count the same; the position is in bytes.
+        let odd = alloc::format!("\"a.b\".'c'.\"가\".{} = 1\n", keys(31));
+        deep(&odd, odd.len() - " = 1\n".len() - 2);
+        shallow(&alloc::format!("\"a.b\".'c'.\"가\".{} = 1\n", keys(30)));
+        // Nor does it carry them into the next key.
+        deep(
+            &alloc::format!("{}\n{} = 1\n", keys(33), keys(34)),
+            over(&keys(33), 0) + 1,
+        );
+        // A key line without `=` does not carry its pieces into the next header.
+        for first in [3, 33] {
+            let prefix = alloc::format!("{}\n[", keys(first));
+            let at_limit = alloc::format!("{prefix}{}]\n", keys(32));
+            assert!(too_deep(&at_limit).is_none(), "scan: {first}");
+            assert!(
+                matches!(kind_of(&at_limit), Some(SyntaxErrorKind::Toml(_))),
+                "{first}"
+            );
+            for n in [33, 34, 81, 82] {
+                let src = alloc::format!("{prefix}{}]\nk = 1\n", keys(n));
+                deep(&src, over(&prefix, 1));
+            }
+        }
+    }
+
+    // 훑기 앞의 Tap은 배열과 인라인 표에 들어가도 되는지를 파서 guard의 답 그대로 돌려준다(토큰 훑기가
+    // 먼저 막으므로 글로는 이 경계에 닿지 못해 직접 부른다).
+    // 이것을 실패시키는 것: 열기에 늘 true를 돌려주는 것, 열기나 닫기를 guard에 넘기지 않는 것, 한도를
+    // 하나 어긋나게 주는 것, 열기를 훑기에 넘기지 않는 것.
+    #[test]
+    fn the_tap_answers_container_opens_from_the_guard() {
+        let at = |i: usize| TokenSpan::new_unchecked(i, i + 1);
+        for inline in [false, true] {
+            let mut scan = Scan::default();
+            let mut sink = ();
+            let mut tap = Tap::new(&mut scan, &mut sink);
+            let open = |tap: &mut Tap<'_>, i: usize| {
+                if inline {
+                    tap.inline_table_open(at(i), &mut ())
+                } else {
+                    tap.array_open(at(i), &mut ())
+                }
+            };
+            for i in 0..NESTING_MAX as usize {
+                assert!(open(&mut tap, i), "{inline} {i}");
+            }
+            assert!(!open(&mut tap, 32), "{inline}");
+            // Two closes leave one level free: one open fits, the next does not.
+            for i in [33, 34] {
+                if inline {
+                    tap.inline_table_close(at(i), &mut ());
+                } else {
+                    tap.array_close(at(i), &mut ());
+                }
+            }
+            assert!(open(&mut tap, 35), "{inline}");
+            assert!(!open(&mut tap, 36), "{inline}");
+            // The scan saw every open, the refused ones too.
+            assert_eq!(scan.too_deep, Some(32), "{inline}");
+        }
     }
 
     // 깊이는 파서가 만든 트리 노드로 센다(글 훑기가 파서와 다르게 읽어도 막힘).
