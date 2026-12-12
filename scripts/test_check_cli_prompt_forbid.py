@@ -38,7 +38,7 @@ class PromptPackage(unittest.TestCase):
             "symlink": lambda p: (p / "link").symlink_to(ROOT / "crates/bingsu/src/main.rs"),
             "dependency": lambda p: (p / "Cargo.toml").write_text(manifest + 'regex = "1"\n'),
             "test build": lambda p: (p / "Cargo.toml").write_text(manifest.replace("test = false", "test = true")),
-            "build script": lambda p: (p / "Cargo.toml").write_text(manifest.replace('rust-version = "1.88"', 'rust-version = "1.88"\nbuild = "build.rs"')),
+            "build script": lambda p: (p / "Cargo.toml").write_text(manifest.replace('rust-version = "1.95"', 'rust-version = "1.95"\nbuild = "build.rs"')),
             "features": lambda p: (p / "Cargo.toml").write_text(manifest + "\n[features]\nx = []\n"),
         }
         for name, change in cases.items():

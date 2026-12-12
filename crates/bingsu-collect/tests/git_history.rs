@@ -495,6 +495,38 @@ fn upstream_absence_and_local_ref_failures_are_distinct() {
     assert_eq!(divergence(&repo), Ok(None));
 }
 
+// A legacy `[branch.Name]` header names its subsection in lower case, as git
+// reads it (gix-config 0.63), and a quoted name keeps its case: with HEAD on
+// `main`, `[branch.Main]` configures it and `[branch "Main"]` does not.
+// 이것을 실패시키는 것: gix-config를 0.62.2로 되돌리는 것(legacy 이름을 적힌 대로 비교해
+// 첫 행이 None이 된다), 또는 subsection을 대소문자 없이 비교하는 것(셋째 행).
+#[test]
+fn upstream_legacy_subsection_is_lower_case() {
+    let f = Fixture::new();
+    f.graph();
+    let root = f.root();
+    let access = access();
+    for (config, expected) in [
+        (
+            "[branch.Main]\nremote=.\nmerge=refs/remotes/origin/main\n",
+            Ok(Some((2, 1))),
+        ),
+        (
+            "[branch.main]\nremote=.\nmerge=refs/remotes/origin/main\n",
+            Ok(Some((2, 1))),
+        ),
+        (
+            "[branch \"Main\"]\nremote=.\nmerge=refs/remotes/origin/main\n",
+            Ok(None),
+        ),
+    ] {
+        f.write("config", config);
+        let m = RefCell::new(meter());
+        let repo = repository(&root, &access, &m);
+        assert_eq!(divergence(&repo), expected, "{config}");
+    }
+}
+
 // Fails if either include spelling is ignored, even when no upstream is local.
 #[test]
 fn config_includes_make_effective_upstream_unknown() {
@@ -2143,7 +2175,7 @@ fn upstream_fits_with_two_worst_configs_and_packed_refs() {
     let f = Fixture::new();
     let (a, b) = f.graph();
     f.packed_refs(4000, a, b);
-    let front = b"a a a a=\n".repeat(1000);
+    let front = b"a=\n".repeat(1000);
     let mut common = front.clone();
     common.extend(b"[core]\nrepositoryformatversion=0\nbare=true\n[branch \"main\"]\nremote=origin\nmerge=refs/heads/main\n[remote \"origin\"]\nfetch=+refs/heads/*:refs/remotes/origin/*\n[extensions]\nworktreeConfig=true\n");
     let mut worktree = front;
@@ -2156,6 +2188,8 @@ fn upstream_fits_with_two_worst_configs_and_packed_refs() {
     let repo = repository(&root, &access, &m);
     let (result, counts) = allocation::measure(|| divergence(&repo));
     assert_eq!(result, Ok(Some((2, 1))));
-    // One File stays live while the other reaches its front-matter peak.
-    assert!(counts.peak > 2_500_000, "{counts:?}");
+    // Measured 1,248,266 B. Each config's front matter alone peaks at about
+    // 459 KB (one key a line since gix-config 0.63; see git_io's
+    // git_parser_charges_cover_counted_peak).
+    assert!(counts.peak > 1_200_000, "{counts:?}");
 }

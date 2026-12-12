@@ -4,7 +4,7 @@ version.workspace = true
 description = "The bingsu prompt alone: the prompt files of the bingsu crate, without its other commands"
 publish = false
 edition.workspace = true
-rust-version = "1.88"
+rust-version = "1.95"
 license.workspace = true
 repository.workspace = true
 

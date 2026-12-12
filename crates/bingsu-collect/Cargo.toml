@@ -4,7 +4,7 @@ version.workspace = true
 description = "Dedicated bounded collection worker"
 publish = false
 edition.workspace = true
-rust-version = "1.88"
+rust-version = "1.95"
 license.workspace = true
 repository.workspace = true
 

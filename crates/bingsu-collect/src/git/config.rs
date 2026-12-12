@@ -14,7 +14,7 @@ use bingsu_core::collection::budget::{CONFIG_BYTES, OBJECT_ALLOC};
 pub const SECTION_LIMIT: usize = 256;
 pub const LINE_LIMIT: usize = 1024;
 pub const WORD_LIMIT: usize = 4096;
-// gix-config 0.62.2 (lossy, Events::from_bytes) keeps events in one 56 B-per-
+// gix-config 0.63.0 (lossy, Events::from_bytes) keeps events in one 56 B-per-
 // event scratch Vec. Front matter fills it from capacity 256; the first
 // header collects it into a SmallVec rounded up to a power of two and leaves
 // an empty Vec. Section events then grow that Vec by doubling, and
@@ -25,7 +25,7 @@ pub const WORD_LIMIT: usize = 4096;
 // section with the scratch: at most NPOT(F) + S + NPOT(S). The larger of the
 // two is reserved. One shared 2 * NPOT(F + S) did not cover the second:
 // 1,100 front-matter events and then 2,900 in one section peaked 41,922 B
-// above it. Scan splits its counts at the first counted '[': a '[' outside a
+// above it (0.62.2, several implicit keys a line). Scan splits its counts at the first counted '[': a '[' outside a
 // value or comment there starts a header or ends parsing (from_bytes stops
 // front matter at any line that starts with '['), and the boundary line counts
 // on both sides, since `[a] k=v\` puts a separator and a continuation on it.
@@ -36,6 +36,12 @@ pub const WORD_LIMIT: usize = 4096;
 // limits that is 10,240 events, rounded up to 16,384 slots. The second
 // per-line event is needed: `a=\` followed by 1,021 lines of `\` keeps
 // 2W + L + 1 events and overruns a 2W + L reservation.
+// 0.63 takes one key a line, as git does: a second key, a comment or a header
+// after a key without `=` is a parse error. A file it accepts has W <= L and
+// about 3 events a line, so the formula, kept from 0.62.2, over-reserves:
+// no test fails with one event per word, or with the front matter and the
+// sections charged as one 2 * NPOT(all). What is allocated before such an
+// error is a prefix of what 0.62.2 kept.
 // Key names are counted as words outside values and headers. In gix's
 // parse/from_bytes, section_header() turns a header into one SectionHeader
 // event that Events::from_bytes keeps in SectionData, not in a body or the
@@ -54,7 +60,11 @@ pub const WORD_LIMIT: usize = 4096;
 // Beyond events: the backing copy holds the input again, and the lookup
 // tree's copies of header names plus extracted values together hold at most
 // the input once more (2 * len); a header name of nearly the whole input
-// (`[aaa…]`, `[a.bbb…]`) needs both, since neither W nor Q counts it. Per section, File keeps a sections-map
+// (`[aaa…]`, `[a.bbb…]`) needs both, since neither W nor Q counts it. 0.63
+// also keeps a lowercase copy of a legacy `[name.subsection]` name
+// (section_header) beside the lookup tree's copy; H, every byte of a header
+// outside quotes, bounds it. `[a.bbb…]` of 65,524 B peaked 198,025 B, above
+// the 147,032 B reserved without H. Per section, File keeps a sections-map
 // bucket (SectionData, about 105 B), a lookup-tree bucket (about 100 B), an id
 // Vec and, for a subsection, its own small map, while Events' 80 B SectionData
 // Vec is still alive; hashbrown growth briefly keeps old and new tables. 768 B
@@ -70,10 +80,10 @@ pub const WORD_LIMIT: usize = 4096;
 // parsing (ObjectAllocation::reserve). Git accepts at most one key per line
 // and scan counts no word on continued value lines, so any config git reads
 // (W <= L, even with every byte quoted) stays within it (const assert); only
-// several implicit keys per line can be refused.
+// several implicit keys per line can be refused, which 0.63 refuses too.
 // git_parser_charges_cover_counted_peak guards these with an allocator, and
 // git_config_derivation_is_pinned ties them to the locked gix-config version.
-pub const GIX_CONFIG_VERSION: &str = "0.62.2";
+pub const GIX_CONFIG_VERSION: &str = "0.63.0";
 const EVENT_BYTES: usize = 56;
 const EVENT_SCRATCH: usize = 256;
 const SECTION_BYTES: usize = 768;
@@ -86,6 +96,7 @@ struct Counts {
     lines: usize,
     words: usize,
     quoted_bytes: usize,
+    header_bytes: usize,
 }
 
 const fn reservation(counts: Counts, len: usize) -> usize {
@@ -96,6 +107,7 @@ const fn reservation(counts: Counts, len: usize) -> usize {
         lines,
         words,
         quoted_bytes,
+        header_bytes,
     } = counts;
     let front = (2 * front_words + 2 * front_lines).next_power_of_two();
     let section_events = 2 * (words - front_words) + 2 * (lines - front_lines + 1);
@@ -112,6 +124,7 @@ const fn reservation(counts: Counts, len: usize) -> usize {
     };
     EVENT_BYTES * slots
         + 2 * len
+        + header_bytes
         + 4 * quoted_bytes
         + SECTION_BYTES * (headers + 1).next_power_of_two()
 }
@@ -129,6 +142,9 @@ const fn git_readable_worst() -> usize {
                 lines: LINE_LIMIT,
                 words: LINE_LIMIT,
                 quoted_bytes: CONFIG_BYTES as usize,
+                // A byte is quoted or an unquoted header byte, never both,
+                // and the quoted one costs four times as much.
+                header_bytes: 0,
             },
             CONFIG_BYTES as usize,
         );
@@ -387,7 +403,7 @@ pub(crate) fn parser_allocation(bytes: &[u8]) -> Result<usize, ReadError> {
     const VALUE: u8 = 4;
     const COMMENT: u8 = 5;
     let (mut headers, mut lines, mut words) = (0, usize::from(!bytes.is_empty()), 0);
-    let (mut in_word, mut state, mut quoted_bytes) = (false, KEY, 0);
+    let (mut in_word, mut state, mut quoted_bytes, mut header_bytes) = (false, KEY, 0, 0);
     let mut front = None;
     let mut i = 0;
     while let Some(&byte) = bytes.get(i) {
@@ -433,6 +449,10 @@ pub(crate) fn parser_allocation(bytes: &[u8]) -> Result<usize, ReadError> {
         words += usize::from(word && !in_word);
         in_word = word;
         quoted_bytes += usize::from(state == QUOTED || state == ESCAPE);
+        // What fails this: dropping this count or the header_bytes term from
+        // the reservation (`[a.bbb…]` peaks above it;
+        // git_parser_charges_cover_counted_peak).
+        header_bytes += usize::from(state == HEADER);
         state = match (state, byte) {
             (_, b'\n') => KEY,
             (KEY, b'[') => HEADER,
@@ -462,6 +482,7 @@ pub(crate) fn parser_allocation(bytes: &[u8]) -> Result<usize, ReadError> {
         lines,
         words,
         quoted_bytes,
+        header_bytes,
     };
     Ok(reservation(counts, bytes.len()))
 }

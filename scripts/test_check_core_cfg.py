@@ -21,7 +21,7 @@ class PromptIo(unittest.TestCase):
             config = root / "crates/bingsu-collect/clippy.toml"
             config.parent.mkdir(parents=True)
             for text, valid in [('msrv = "1.85"\n', True),
-                                ('msrv = "1.88"\n', False),
+                                ('msrv = "1.95"\n', False),
                                 ('msrv = "1.85"\ndisallowed-methods = []\n', False)]:
                 config.write_text(text)
                 with patch.object(gate.os, "walk", return_value=[

@@ -556,9 +556,9 @@ fn attribute_check_interval_follows_the_part_weight() {
     assert_eq!(checks(&filled, &long), 0);
 }
 
-// The match loops copy gix-ignore 0.24 and gix-attributes 0.37 search order
-// over gix-glob 0.29 wildmatch; the cap costs were measured on the previous
-// releases, whose match and wildmatch code is unchanged in these.
+// The match loops copy gix-ignore 0.25 and gix-attributes 0.38 search order
+// over gix-glob 0.30 wildmatch; the cap costs were measured on earlier
+// releases, whose match and wildmatch code these keep.
 // 이것을 실패시키는 것: Cargo.lock의 셋 중 하나를 GIX_MATCH_VERSIONS와 다른
 // 버전으로 올리는 것.
 #[test]

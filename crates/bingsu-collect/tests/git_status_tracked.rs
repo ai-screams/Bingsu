@@ -1623,6 +1623,59 @@ fn gitlink_transitions_match_ignore_submodules_all() {
     }
 }
 
+// A tree entry whose type bits are not a file, a link or a folder (here
+// 140000) is a gitlink to git (canon_mode) and, since gix-object 0.67, to the
+// tree reader: one entry, never opened as a folder.
+// 이것을 실패시키는 것: gix-object를 0.66.1로 되돌리는 것(140000을 폴더로 보고 commit을
+// tree로 읽어 staged가 Pending으로 남는다).
+#[test]
+fn tree_entry_of_unknown_type_is_a_gitlink() {
+    let f = init();
+    f.write("m", b"ordinary file\n");
+    commit(&f);
+    let text = |out: Vec<u8>| String::from_utf8(out).unwrap().trim().to_owned();
+    let raw = |hex: &str| -> Vec<u8> {
+        (0..20)
+            .map(|n| u8::from_str_radix(&hex[2 * n..2 * n + 2], 16).unwrap())
+            .collect()
+    };
+    let commit_id = text(git(&f, &["rev-parse", "HEAD"]));
+    let blob_id = text(git(&f, &["rev-parse", "HEAD:m"]));
+    let tree = [
+        b"100644 m\0".as_slice(),
+        &raw(&blob_id),
+        b"140000 sub\0",
+        &raw(&commit_id),
+    ]
+    .concat();
+    let tree_id = text(command(
+        &f,
+        &["hash-object", "-t", "tree", "-w", "--literally", "--stdin"],
+        Some(&tree),
+    ));
+    let next = text(git(
+        &f,
+        &["commit-tree", &tree_id, "-p", &commit_id, "-m", "odd mode"],
+    ));
+    git(&f, &["update-ref", "HEAD", &next]);
+    git(
+        &f,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{commit_id},sub"),
+        ],
+    );
+    assert_eq!(oracle(&f), (0, 0, 0));
+    parity(&f);
+    // Without the index entry the path is a deleted gitlink, which
+    // --ignore-submodules=all leaves out, not a deleted folder of files.
+    git(&f, &["update-index", "--force-remove", "sub"]);
+    assert_eq!(oracle(&f), (0, 0, 0));
+    parity(&f);
+}
+
 // Mutation: stage != 0 entries counted separately or compared as staged/modified.
 #[test]
 fn conflicts_count_paths_once() {

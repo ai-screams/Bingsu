@@ -530,13 +530,15 @@ fn config(seeds: &mut Vec<Seed>) {
         Limit,
     );
     // Header names are not key words (scan counts names outside headers).
+    // Scan admits WORD_LIMIT words on one line; gix-config 0.63 then refuses
+    // the second key of a line, like git.
     let words = |n: usize| {
         let mut text = "[a]\n".to_string();
         text.push_str(&"k ".repeat(n));
         text.into_bytes()
     };
     let limit = crate::git::config::WORD_LIMIT;
-    push(seeds, t, "words-at-cap", AtCap, words(limit), Ok);
+    push(seeds, t, "words-at-cap", AtCap, words(limit), Invalid);
     push(
         seeds,
         t,
@@ -546,8 +548,9 @@ fn config(seeds: &mut Vec<Seed>) {
         Limit,
     );
     // Fuzz findings: one long implicit-key line, then another header. gix
-    // copies the whole section's event Vec at that header; a fixed envelope
+    // copied the whole section's event Vec at that header; a fixed envelope
     // undercounted these by about 27% before charging the scanned structure.
+    // gix-config 0.63 refuses the line's second key, so these now end early.
     let mut minimal = b"[a]\n".to_vec();
     minimal.extend(b" k".repeat(4000));
     minimal.extend(b"\n[a]\n");
@@ -555,10 +558,22 @@ fn config(seeds: &mut Vec<Seed>) {
         seeds,
         t,
         "finding-implicit-keys-then-header",
-        Valid,
+        Damaged,
         minimal,
-        Ok,
+        Invalid,
     );
+    // The same copy with one key a line, the most gix-config 0.63 keeps:
+    // 3 events for each `k=`, past the 2,048-slot growth, then a header.
+    let mut lines = b"[a]\n".to_vec();
+    lines.extend(b"k=\n".repeat(1020));
+    lines.extend(b"[a]\n");
+    push(seeds, t, "key-lines-then-header", Valid, lines, Ok);
+    // gix-config 0.63 keeps a lowercase copy of a legacy `[name.subsection]`
+    // name beside the lookup tree's copy: about 3 times the input in all.
+    let mut dotted = b"[a.".to_vec();
+    dotted.resize(cap - 1, b'B');
+    dotted.push(b']');
+    push(seeds, t, "legacy-subsection-at-cap", AtCap, dotted, Ok);
     let found = include_bytes!("../seeds/config-two-sections-implicit-keys.bin");
     push(
         seeds,
@@ -577,10 +592,17 @@ fn config(seeds: &mut Vec<Seed>) {
         seeds,
         t,
         "finding-front-matter-then-section",
-        Valid,
+        Damaged,
         found.to_vec(),
-        Ok,
+        Invalid,
     );
+    // The same split with one key a line: 513 front-matter events, then a
+    // section whose Vec doubles past 2,048.
+    let mut split = b"k=\n".repeat(171);
+    split.extend(b"[a]\n");
+    split.extend(b"k=\n".repeat(683));
+    split.extend(b"[b]\n");
+    push(seeds, t, "front-matter-then-section", Valid, split, Ok);
 }
 
 fn patterns(seeds: &mut Vec<Seed>, t: Target) {
