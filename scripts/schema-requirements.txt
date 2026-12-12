@@ -1,6 +1,7 @@
 # JSON Schema draft 2020-12 oracle for core regression tests and purity CI. Install with:
 #   python3 -m pip install --require-hashes --only-binary=:all: -r scripts/schema-requirements.txt
-# Regenerate from jsonschema==4.26.0: uv pip compile --universal --generate-hashes --python-version 3.10 --no-header
+# Regenerate with the direct dependency on stdin, so no input file path is written:
+#   printf 'jsonschema==4.26.0\n' | uv pip compile --universal --generate-hashes --python-version 3.10 --no-header -
 attrs==26.1.0 \
     --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309 \
     --hash=sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32
@@ -10,7 +11,6 @@ attrs==26.1.0 \
 jsonschema==4.26.0 \
     --hash=sha256:0c26707e2efad8aa1bfc5b7ce170f3fccc2e4918ff85989ba9ffa9facb2be326 \
     --hash=sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce
-    # via -r /private/tmp/claude-501/-Users-hanyul-Works-AiScream-themes/14b70c71-47e4-4269-9950-d17d3238dac1/scratchpad/schema-in.txt
 jsonschema-specifications==2025.9.1 \
     --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe \
     --hash=sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d
