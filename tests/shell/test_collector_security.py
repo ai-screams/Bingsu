@@ -2834,7 +2834,7 @@ def test_security_fuzz_job_is_pinned_and_covers_every_target():
 
 
 @pytest.mark.parametrize("old, new", [
-    ("FUZZ_TOOLCHAIN: nightly-2026-09-15", "FUZZ_TOOLCHAIN: nightly"),
+    ("FUZZ_TOOLCHAIN: nightly-2026-12-08", "FUZZ_TOOLCHAIN: nightly"),
     ("CARGO_FUZZ_VERSION: 0.13.2", "CARGO_FUZZ_VERSION: 0.13"),
     ("cargo install --locked cargo-fuzz", "cargo install cargo-fuzz"),
     ("-max_total_time=900 ", ""),
@@ -2932,7 +2932,7 @@ def test_fuzz_failure_keeps_the_input_out_of_the_log(tmp_path, mode):
     runner_temp = tmp_path / "runner"
     runner_temp.mkdir()
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "RUNNER_TEMP": str(runner_temp), "TARGET": "config",
-           "FUZZ_TOOLCHAIN": "nightly-2026-09-15", "STAND_IN_INPUT": data.hex(), "STAND_IN_MODE": mode,
+           "FUZZ_TOOLCHAIN": "nightly-2026-12-08", "STAND_IN_INPUT": data.hex(), "STAND_IN_MODE": mode,
            "LC_ALL": "C"}
 
     def step(body):

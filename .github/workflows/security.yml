@@ -53,9 +53,9 @@ jobs:
         run: |
           if [ -f Cargo.lock ]; then echo "lock=true" >> "$GITHUB_OUTPUT"; else echo "lock=false" >> "$GITHUB_OUTPUT"; fi
       - if: steps.check.outputs.lock == 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-audit
+          tool: cargo-audit@0.23.0
       - if: steps.check.outputs.lock == 'true'
         run: cargo audit
       # The size probe's own lock (outside the workspace).
@@ -97,7 +97,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      FUZZ_TOOLCHAIN: nightly-2026-09-15
+      FUZZ_TOOLCHAIN: nightly-2026-12-08
       CARGO_FUZZ_VERSION: 0.13.2
     strategy:
       fail-fast: false
@@ -107,9 +107,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable-branch-2026-09-03
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-12-08
       - name: Install cargo-fuzz (exact version, locked)
         shell: bash --noprofile --norc -euo pipefail {0}
         run: cargo install --locked cargo-fuzz --version "=${CARGO_FUZZ_VERSION}"
