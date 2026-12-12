@@ -324,6 +324,13 @@ mod tests {
             ("\u{2FFF0}", D, 2),
             ("\u{40000}", D, 1),
             ("\u{E0080}", D, 1),
+            // Unicode 18.0.0 표. 이것을 실패시키는 것: 17.0.0 표(PICKLE이
+            // 미할당이라 1칸, 18에서 사라진 예약 Extended_Pictographic이 남아 VS16으로 2칸).
+            ("\u{1FADD}", D, 2),
+            ("\u{1F7DB}\u{FE0F}", D, 1),
+            // GB9c(UAX #29 rev 49): Linker 뒤 Consonant는 Linker 앞이 Consonant가 아니어도 붙는다.
+            // 이것을 실패시키는 것: unicode-segmentation 1.13.3(옛 GB9c로 두 cluster, 2칸).
+            ("a\u{094D}\u{0915}", D, 1),
         ];
         for (s, p, want) in cases {
             assert_eq!(str_width(s, *p), *want, "{s:?} {p:?}");

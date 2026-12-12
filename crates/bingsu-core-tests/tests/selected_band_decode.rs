@@ -780,7 +780,7 @@ fn longest_tail() -> (CompiledConfig, usize) {
     let b = encode_compiled(&c).unwrap();
     // Plain runs take 5 bytes, runs naming "b0" take 11: any length past 40.
     let need = READ_CHUNK + 1 - Sections::of(&b).front;
-    let named = (0..5).find(|n| (need - n * 11) % 5 == 0).unwrap();
+    let named = (0..5).find(|n| (need - n * 11).is_multiple_of(5)).unwrap();
     let run = |band: Option<&str>| WidthRun {
         from: 0,
         to: 0,

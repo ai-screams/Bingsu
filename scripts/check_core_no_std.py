@@ -47,14 +47,14 @@ CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 CORE_GRAPH = {
     ("bingsu-core", "0.1.0-rc.2", "crates/bingsu-core/Cargo.toml"): ((), ("lib",)),
     ("libm", "0.2.16", CRATES_IO): ((), ("custom-build", "lib")),
-    ("unicode-segmentation", "1.13.3", CRATES_IO): ((), ("lib",)),
+    ("unicode-segmentation", "1.14.0", CRATES_IO): ((), ("lib",)),
     # TOML for the config model (M3a S1): `parse` without `std`. Its nesting
     # caps rely on the `unbounded` feature staying off; this pin keeps it so.
     ("toml", "1.2.2+spec-1.1.0", CRATES_IO): (("parse",), ("lib",)),
     ("toml_parser", "1.1.6+spec-1.1.0", CRATES_IO): (("alloc",), ("lib",)),
     ("toml_datetime", "1.1.3+spec-1.1.0", CRATES_IO): (("alloc",), ("lib",)),
     ("serde_spanned", "1.1.3", CRATES_IO): (("alloc",), ("lib",)),
-    ("winnow", "1.0.4", CRATES_IO): ((), ("lib",)),
+    ("winnow", "1.0.5", CRATES_IO): ((), ("lib",)),
 }
 # The shipped binary with default features (bench-stubs off): core's graph,
 # the binary and libc.
@@ -93,18 +93,18 @@ BINGSU_GRAPH = {
     # collector's Git crates use it too).
     ("yaml-rust2", "0.13.2", CRATES_IO): ((), ("lib",)),
     ("arraydeque", "0.5.1", CRATES_IO): (("default", "std"), ("lib",)),
-    ("hashlink", "0.12.2", CRATES_IO): ((), ("lib",)),
-    ("hashbrown", "0.17.1", CRATES_IO): (
+    ("hashlink", "0.12.3", CRATES_IO): ((), ("lib",)),
+    ("hashbrown", "0.17.2", CRATES_IO): (
         ("allocator-api2", "default", "default-hasher", "equivalent", "inline-more", "raw-entry"),
         ("lib",),
     ),
     ("foldhash", "0.2.0", CRATES_IO): ((), ("lib",)),
-    ("equivalent", "1.0.2", CRATES_IO): ((), ("lib",)),
-    ("allocator-api2", "0.2.21", CRATES_IO): (("alloc",), ("lib",)),
+    ("equivalent", "1.0.3", CRATES_IO): ((), ("lib",)),
+    ("allocator-api2", "0.2.22", CRATES_IO): (("alloc",), ("lib",)),
     # The sibling build-marker scan (collector::read_build): memchr's substring
     # search with std (and so alloc) only, the features the collector's Git
     # crates already use. No build script and no dependency of its own.
-    ("memchr", "2.8.3", CRATES_IO): (("alloc", "std"), ("lib",)),
+    ("memchr", "2.8.4", CRATES_IO): (("alloc", "std"), ("lib",)),
 }
 # The dedicated prompt binary: the same graph without the CLI.
 PROMPT_GRAPH = {
