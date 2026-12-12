@@ -1,5 +1,5 @@
 # bash 5.1 and zsh 5.8, the oldest supported. Version asserted by check_versions.py.
-FROM ubuntu:22.04@sha256:5ec03bb3441e8b0bf3b4f9cd4629a1ae763010dc3035bb8da3ae6cf026486401
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 ENV DEBIAN_FRONTEND=noninteractive
 # A refused archive connection otherwise fails the image build on the first try.
 RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
