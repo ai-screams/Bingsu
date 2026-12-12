@@ -32,7 +32,7 @@ yaml-rust2 = { version = "=0.13.2", default-features = false }
 # features the collector's graph already uses through bstr, so building both
 # unifies nothing new. std adds run-time CPU feature detection (AVX2 on
 # x86_64); no other dependency comes with it.
-memchr = { version = "=2.8.3", default-features = false, features = ["std"] }
+memchr = { version = "=2.8.4", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
