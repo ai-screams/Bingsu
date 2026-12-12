@@ -138,7 +138,7 @@ required-features = ["libfuzzer"]
 # the seed writer, and the version equals the root lock's (job icount checks
 # both locks against its gungraun-runner).
 [target.'cfg(unix)'.dev-dependencies]
-gungraun = "=0.20.0"
+gungraun = "=0.20.1"
 
 # A separate copy of the collector's attributes parser, compiled with
 # cfg(collector_fuzz); see the file's header.
