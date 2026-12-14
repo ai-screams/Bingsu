@@ -118,7 +118,7 @@ jobs:
       # missing; the runner images have it, so a missing one stops the job.
       - name: rustup is on the runner
         run: command -v rustup
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable-branch-2026-09-03
         with:
           toolchain: ${{ env.RELEASE_RUST }}
           targets: ${{ matrix.target }}

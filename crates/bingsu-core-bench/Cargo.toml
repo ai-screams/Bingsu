@@ -5,7 +5,7 @@ description = "Instruction-count benchmarks of bingsu-core (Callgrind via gungra
 publish = false
 edition.workspace = true
 # gungraun 0.20.1 needs Rust 1.88; the workspace stays at 1.85. This crate
-# only runs in CI job icount, which pins 1.98.1.
+# only runs in CI job icount, which pins 1.100.1.
 rust-version = "1.88"
 license.workspace = true
 repository.workspace = true
