@@ -45,7 +45,7 @@ CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 # (name, version, source or workspace manifest) -> (features, target kinds)
 # Target kinds leave out test, bench and example targets, which never link.
 CORE_GRAPH = {
-    ("bingsu-core", "0.1.0-rc.2", "crates/bingsu-core/Cargo.toml"): ((), ("lib",)),
+    ("bingsu-core", "0.1.0-rc.3", "crates/bingsu-core/Cargo.toml"): ((), ("lib",)),
     ("libm", "0.2.16", CRATES_IO): ((), ("custom-build", "lib")),
     ("unicode-segmentation", "1.14.0", CRATES_IO): ((), ("lib",)),
     # TOML for the config model (M3a S1): `parse` without `std`. Its nesting
@@ -60,9 +60,9 @@ CORE_GRAPH = {
 # the binary and libc.
 BINGSU_GRAPH = {
     **CORE_GRAPH,
-    ("bingsu", "0.1.0-rc.2", "crates/bingsu/Cargo.toml"): ((), ("bin",)),
+    ("bingsu", "0.1.0-rc.3", "crates/bingsu/Cargo.toml"): ((), ("bin",)),
     # The shared no_std identity library, not the worker binary's OS modules.
-    ("bingsu-identity", "0.1.0-rc.2", "crates/bingsu-identity/Cargo.toml"): ((), ("custom-build", "lib")),
+    ("bingsu-identity", "0.1.0-rc.3", "crates/bingsu-identity/Cargo.toml"): ((), ("custom-build", "lib")),
     # extra_traits is the workspace resolution: nix 0.32 (gungraun's perf
     # support, a bench-only dependency) turns it on. The shipped build's own
     # tree (`cargo tree -p bingsu`) still has libc `default` and `std` only.
@@ -71,7 +71,7 @@ BINGSU_GRAPH = {
     # standard regex with Unicode classes and no perf engines, so a perf or
     # other feature turned on fails here. regex-syntax's
     # `default` comes from proptest in the workspace resolution.
-    ("bingsu-match", "0.1.0-rc.2", "crates/bingsu-match/Cargo.toml"): ((), ("lib",)),
+    ("bingsu-match", "0.1.0-rc.3", "crates/bingsu-match/Cargo.toml"): ((), ("lib",)),
     ("regex", "1.13.2", CRATES_IO): (
         ("std", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat",
          "unicode-perl", "unicode-script", "unicode-segment"),
@@ -112,8 +112,8 @@ BINGSU_GRAPH = {
 # The dedicated prompt binary: the same graph without the CLI.
 PROMPT_GRAPH = {
     **CORE_GRAPH,
-    ("bingsu-prompt", "0.1.0-rc.2", "crates/bingsu-prompt/Cargo.toml"): ((), ("bin",)),
-    ("bingsu-identity", "0.1.0-rc.2", "crates/bingsu-identity/Cargo.toml"): ((), ("custom-build", "lib")),
+    ("bingsu-prompt", "0.1.0-rc.3", "crates/bingsu-prompt/Cargo.toml"): ((), ("bin",)),
+    ("bingsu-identity", "0.1.0-rc.3", "crates/bingsu-identity/Cargo.toml"): ((), ("custom-build", "lib")),
     # extra_traits is the workspace resolution: nix 0.32 (gungraun's perf
     # support, a bench-only dependency) turns it on. The shipped build's own
     # tree (`cargo tree -p bingsu`) still has libc `default` and `std` only.
@@ -127,7 +127,7 @@ PINS = {"bingsu-core": CORE_GRAPH, "bingsu": BINGSU_GRAPH, "bingsu-prompt": PROM
 # constant to OUT_DIR; it emits rerun directives, no linker/configuration/
 # native-code directives. It refuses symlinks, names that are not UTF-8 and
 # names with a control character, so no source name can add a directive line.
-REVIEWED_BUILD = {("libm", "0.2.16"), ("libc", "0.2.191"), ("bingsu-identity", "0.1.0-rc.2")}
+REVIEWED_BUILD = {("libm", "0.2.16"), ("libc", "0.2.191"), ("bingsu-identity", "0.1.0-rc.3")}
 SKIP_KINDS = {"test", "bench", "example"}
 TARGETS = {
     "bingsu": [{"name": "bingsu", "kind": ["bin"], "crate_types": ["bin"],
