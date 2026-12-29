@@ -66,7 +66,7 @@ BINGSU_GRAPH = {
     # extra_traits is the workspace resolution: nix 0.32 (gungraun's perf
     # support, a bench-only dependency) turns it on. The shipped build's own
     # tree (`cargo tree -p bingsu`) still has libc `default` and `std` only.
-    ("libc", "0.2.191", CRATES_IO): (("default", "extra_traits", "std"), ("custom-build", "lib")),
+    ("libc", "0.2.192", CRATES_IO): (("default", "extra_traits", "std"), ("custom-build", "lib")),
     # A command segment's `match` (U-9c, U-28): the CLI's own crate and the
     # standard regex with Unicode classes and no perf engines, so a perf or
     # other feature turned on fails here. regex-syntax's
@@ -117,7 +117,7 @@ PROMPT_GRAPH = {
     # extra_traits is the workspace resolution: nix 0.32 (gungraun's perf
     # support, a bench-only dependency) turns it on. The shipped build's own
     # tree (`cargo tree -p bingsu`) still has libc `default` and `std` only.
-    ("libc", "0.2.191", CRATES_IO): (("default", "extra_traits", "std"), ("custom-build", "lib")),
+    ("libc", "0.2.192", CRATES_IO): (("default", "extra_traits", "std"), ("custom-build", "lib")),
 }
 PINS = {"bingsu-core": CORE_GRAPH, "bingsu": BINGSU_GRAPH, "bingsu-prompt": PROMPT_GRAPH}
 # Build scripts read at these versions: they print cargo:rustc-cfg,
@@ -127,7 +127,7 @@ PINS = {"bingsu-core": CORE_GRAPH, "bingsu": BINGSU_GRAPH, "bingsu-prompt": PROM
 # constant to OUT_DIR; it emits rerun directives, no linker/configuration/
 # native-code directives. It refuses symlinks, names that are not UTF-8 and
 # names with a control character, so no source name can add a directive line.
-REVIEWED_BUILD = {("libm", "0.2.16"), ("libc", "0.2.191"), ("bingsu-identity", "0.1.0-rc.3")}
+REVIEWED_BUILD = {("libm", "0.2.16"), ("libc", "0.2.192"), ("bingsu-identity", "0.1.0-rc.3")}
 SKIP_KINDS = {"test", "bench", "example"}
 TARGETS = {
     "bingsu": [{"name": "bingsu", "kind": ["bin"], "crate_types": ["bin"],
