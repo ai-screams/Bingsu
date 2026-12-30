@@ -157,8 +157,10 @@ class Install:
         """Point the hook's prompt call at this folder's `bingsu-prompt` link.
         init picks the sibling of the resolved `bingsu`; a folder whose
         `bingsu` is a copy without a sibling keeps the `bingsu prompt` call."""
-        # Only the prompt call names bingsu-prompt (the folders of these tests do not).
-        self.dedicated = b"bingsu-prompt" in script
+        # Only the prompt call names bingsu-prompt (the folders of these tests do not), apart from the
+        # description of `--version` in the completion text.
+        completion_text = b"check bingsu-prompt and bingsu-collect"
+        self.dedicated = b"bingsu-prompt" in script.replace(completion_text, b"")
         sibling = os.fsencode(pathlib.Path(os.path.realpath(self.exe)).with_name("bingsu-prompt"))
         if not self.dedicated or os.fsencode(self.prompt) == sibling:
             return script
