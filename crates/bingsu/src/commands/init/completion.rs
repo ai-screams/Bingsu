@@ -477,7 +477,8 @@ fn fish(nodes: &[Node], out: &mut String) {
     }
 }
 
-/// The completion script for `shell`, to append after the hook.
+/// The full completion script for `shell`: what `bingsu __complete-v1 SHELL`
+/// prints, and what the stub in the init output loads on the first Tab.
 pub fn render(shell: Shell) -> String {
     let nodes = nodes();
     check_words(&nodes);
@@ -488,6 +489,66 @@ pub fn render(shell: Shell) -> String {
         Shell::Fish => fish(&nodes, &mut out),
     }
     out
+}
+
+/// The name the stub passes: versioned, so a later format can coexist.
+pub const ENTRY: &str = "__complete-v1";
+
+/// What init writes instead of the full script: a small function that, on the
+/// first Tab, runs the pinned binary once (`exe_word` is the same encoded word
+/// as the hooks' `bingsu` path, never a name looked up on `PATH`), evaluates
+/// its output and completes with the real functions (fish parses nothing
+/// that does not define `__bingsu_state`: its parse errors cannot be silenced). A failure is remembered
+/// in `_bingsu_comp_tried` (`__bingsu_comp_tried` in fish), set before the
+/// attempt, so nothing is retried on a later Tab and nothing can recurse.
+/// Re-running init clears the variable and puts the stub back.
+pub fn stub(shell: Shell, exe_word: &[u8]) -> Vec<u8> {
+    let exe = String::from_utf8_lossy(exe_word).into_owned();
+    let text = match shell {
+        // Aliases are off while the output is parsed (a user alias on `local`
+        // or `typeset` must not rewrite it), as in the init prelude.
+        Shell::Zsh => format!(
+            "_bingsu() {{\n  \\builtin setopt \\local_options \\no_aliases \\no_warn_create_global \\no_csh_junkie_quotes\n  (( ${{+_bingsu_comp_tried}} )) && return 1\n  typeset -g _bingsu_comp_tried=1\n  local _bingsu_s\n  _bingsu_s=$({exe} {ENTRY} zsh 2>/dev/null) || return 1\n  [[ -n $_bingsu_s ]] || return 1\n  \\builtin eval \"$_bingsu_s\" 2>/dev/null || return 1\n  _bingsu\n}}\n\\builtin unset _bingsu_comp_tried\nif \\builtin typeset -f compdef >/dev/null 2>&1; then compdef _bingsu bingsu; fi\n"
+        ),
+        // `set -a` marks the variable and the function for export: both are
+        // unexported at once.
+        Shell::Bash => format!(
+            "_bingsu_complete() {{\n  [[ -n ${{_bingsu_comp_tried-}} ]] && return 1\n  _bingsu_comp_tried=1\n  export -n _bingsu_comp_tried\n  local _bingsu_s _bingsu_a=0 _bingsu_r\n  _bingsu_s=$({exe} {ENTRY} bash 2>/dev/null) || return 1\n  [[ -n $_bingsu_s ]] || return 1\n  if shopt -q expand_aliases; then _bingsu_a=1; fi\n  shopt -u expand_aliases\n  eval \"$_bingsu_s\" 2>/dev/null\n  _bingsu_r=$?\n  if (( _bingsu_a )); then shopt -s expand_aliases; fi\n  (( _bingsu_r == 0 )) || return 1\n  _bingsu_complete\n}}\ncomplete -F _bingsu_complete bingsu\nunset _bingsu_comp_tried\nexport -n -f _bingsu_complete\n"
+        ),
+        // The first Tab loads the script inside the argument function and
+        // answers from it with `complete -C`, so the first Tab already lists.
+        Shell::Fish => format!(
+            "complete -e -c bingsu\nset -e __bingsu_comp_tried\nfunction __bingsu_lazy\n  set -q __bingsu_comp_tried; and return\n  set -g __bingsu_comp_tried 1\n  set -l s ({exe} {ENTRY} fish 2>/dev/null | string collect)\n  string match -q -- '*function __bingsu_state*' \"$s\"; or return\n  begin; printf '%s\\n' \"$s\" | source; end 2>/dev/null; or return\n  complete -C (commandline -cp)\nend\ncomplete -c bingsu -f -a '(__bingsu_lazy)'\n"
+        ),
+    };
+    text.into_bytes()
+}
+
+/// `bingsu __complete-v1 zsh|bash|fish`: prints the completion script and
+/// nothing else. Reads no settings, no folder and no environment. A missing
+/// or unknown shell exits 2 with nothing on stdout.
+pub(in crate::commands) fn entry(args: &[std::ffi::OsString]) -> std::process::ExitCode {
+    let Some(script) = script_for(args) else {
+        return std::process::ExitCode::from(2);
+    };
+    if crate::commands::usage::write_stdout(script.as_bytes()) {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::from(1)
+    }
+}
+
+/// The script `entry` prints for these arguments; `None` for anything but
+/// exactly one of `zsh`, `bash` and `fish`.
+fn script_for(args: &[std::ffi::OsString]) -> Option<String> {
+    let [word] = args else { return None };
+    let shell = match word.to_str()? {
+        "zsh" => Shell::Zsh,
+        "bash" => Shell::Bash,
+        "fish" => Shell::Fish,
+        _ => return None,
+    };
+    Some(render(shell))
 }
 
 #[cfg(test)]
@@ -953,6 +1014,50 @@ mod tests {
                 operand: Values::Flag,
             };
             assert!(std::panic::catch_unwind(|| check_words(std::slice::from_ref(&bad))).is_err());
+        }
+    }
+
+    // 이것을 실패시키는 것: `__complete-v1`이 생성기와 다른 글을 내는 것, 틀린 인자(없음, 둘, 모르는 셸, 대문자)를 받아들이는 것.
+    #[test]
+    fn the_entry_prints_what_the_generator_makes() {
+        let os = |w: &[&str]| w.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        for (word, shell) in [
+            ("zsh", Shell::Zsh),
+            ("bash", Shell::Bash),
+            ("fish", Shell::Fish),
+        ] {
+            assert_eq!(script_for(&os(&[word])), Some(render(shell)), "{word}");
+        }
+        for bad in [&[][..], &["nu"], &["zsh", "bash"], &["ZSH"], &["-h"], &[""]] {
+            assert_eq!(script_for(&os(bad)), None, "{bad:?}");
+        }
+        assert!(
+            COMMANDS.iter().all(|c| c.name != ENTRY),
+            "the entry is not a user command"
+        );
+    }
+
+    // 이것을 실패시키는 것: 전체 스크립트(맥락별 case 팔, 도우미 함수)를 init 출력에 되돌려 넣는 것, 고정한 경로 대신
+    // 이름만 쓰는 것, 항목 이름 뒤에 셸 이름을 빼는 것, 시작 때 항목을 실행하는 것(스텁 밖에서 부르는 줄).
+    #[test]
+    fn the_stub_is_small_and_names_the_pinned_binary() {
+        for (shell, name, helper) in [
+            (Shell::Zsh, "zsh", "_bingsu_opts"),
+            (Shell::Bash, "bash", "_bingsu_pick"),
+            (Shell::Fish, "fish", "__bingsu_arg"),
+        ] {
+            let text = String::from_utf8(stub(shell, b"'/pin/bin/bingsu'")).expect("utf8");
+            assert!(text.len() < 1500, "{shell:?}: {} bytes", text.len());
+            assert!(!text.contains(helper), "{shell:?}");
+            assert!(!text.contains("case $node in"), "{shell:?}");
+            let call = format!("'/pin/bin/bingsu' {ENTRY} {name}");
+            assert_eq!(text.matches(&call).count(), 1, "{shell:?}");
+            // The only other place the word `bingsu` starts a command is the registration.
+            assert_eq!(text.matches(ENTRY).count(), 1, "{shell:?}");
+            assert!(
+                text.contains("_comp_tried"),
+                "{shell:?}: the failure is remembered"
+            );
         }
     }
 }

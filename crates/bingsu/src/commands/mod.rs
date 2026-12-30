@@ -164,6 +164,8 @@ pub fn run(a: NonPromptArgs) -> ExitCode {
         #[cfg(unix)]
         Some("__refresh-v1") => return helper::run(&a.argv0, &a.args[1..]),
         #[cfg(unix)]
+        Some(init::completion::ENTRY) => return init::completion::entry(&a.args[1..]),
+        #[cfg(unix)]
         Some(command_supervisor::ENTRY) => return command_supervisor::run(&a.argv0),
         #[cfg(feature = "bench-stubs")]
         Some("__collect-stub") => {

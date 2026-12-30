@@ -26,7 +26,7 @@ def init_file(tmp_path, shell, env=None):
     env = env or trusted_env(tmp_path)
     path = tmp_path / f"init.{shell}"
     path.write_bytes(inst.init(shell, env))
-    inst.use_fake(minimal_record())
+    # The real binary stays in place: the stub runs it on the first Tab.
     return path, env
 
 
@@ -209,3 +209,132 @@ def test_zsh_without_compinit_runs_nothing_and_says_nothing(tmp_path):
     s.run("print -r -- ${+functions[_bingsu]} > " + f"'{tmp_path}/def'")
     assert (tmp_path / "def").read_text().strip() == "1"
     assert not marker.exists()
+
+
+# ---- lazy loading: init writes a stub, the first Tab runs the pinned binary once ----
+
+def wrapped(tmp_path, shell, mode="ok", path_prefix=None):
+    """A PTY shell whose pinned `bingsu` is a wrapper: it appends a line to `calls` for each
+    `__complete-v1` call and then behaves as `mode` says (ok: the real binary; empty; fail; garbage; inert:
+    a script that is valid and defines nothing; missing: no program at the pinned path).
+    Returns (session, screen, calls file, marker dir)."""
+    inst = Install(tmp_path)
+    env = trusted_env(tmp_path)
+    marker = tmp_path / "marker"
+    marker.mkdir()
+    if path_prefix:
+        env["PATH"] = f"{path_prefix}:{env['PATH']}"
+    init = tmp_path / f"init.{shell}"
+    init.write_bytes(inst.init(shell, env))
+    real = os.path.realpath(inst.exe)
+    calls = tmp_path / "calls"
+    body = {
+        "ok": f'exec "{real}" "$@"',
+        "empty": "exit 0",
+        "fail": "echo boom >&2; exit 1",
+        "garbage": "echo '((( ${ garbage ;; fi'; exit 0",
+        "inert": "echo true; exit 0",
+    }.get(mode, "exit 0")
+    inst.exe.unlink()
+    if mode != "missing":
+        inst.exe.write_text(f'#!/bin/sh\nif [ "$1" = __complete-v1 ]; then echo x >> "{calls}"; {body}; fi\nexec "{real}" "$@"\n')
+        inst.exe.chmod(0o755)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    s = Session(shell, env, cols=COLS, rows=ROWS)
+    pre = f"autoload -Uz compinit; compinit -u -d '{tmp_path}/zcompdump'; " if shell == "zsh" else ""
+    err = tmp_path / "init.err"
+    s.run(f'cd "{empty}"; {pre}source "{init}" 2>"{err}"', timeout=30)
+    assert err.read_text() == "", err.read_text()
+    return s, ScreenSession(s, ROWS, COLS), calls, marker
+
+
+def n_calls(calls):
+    return len(calls.read_text().split()) if calls.exists() else 0
+
+
+def press_tab(s, shell, typed="bingsu "):
+    s._ready()
+    s.p.send(typed + "\t" * (2 if shell == "bash" else 1))
+
+
+def cancel_line(s, screen):
+    s.p.send("\x03")
+    s.run("true", timeout=20)
+
+
+SHELL_PARAMS = [pytest.param(sh, marks=pytest.mark.skipif(not under_test(sh), reason=sh)) for sh in ("zsh", "bash", "fish")]
+
+
+# 이것을 실패시키는 것: 스크립트를 init 출력에 되돌려 넣어 셸 시작에 바이너리를 부르는 것(시작 때 호출 수가 0이 아님),
+# 첫 Tab에서 후보를 내지 못하는 것, 두 번째 Tab에서 다시 부르는 것(호출 수가 2가 됨).
+@pytest.mark.parametrize("shell", SHELL_PARAMS)
+def test_first_tab_runs_the_binary_once_and_lists(tmp_path, shell):
+    s, screen, calls, _ = wrapped(tmp_path, shell)
+    assert n_calls(calls) == 0
+    press_tab(s, shell)
+    assert screen.wait(lambda v: "setup" in "\n".join(v.lines()) and "reload" in "\n".join(v.lines()), stable=True), screen.lines()
+    text = "\n".join(screen.lines())
+    assert (shell == "bash") == ("check, list, edit or choose the settings files" not in text), text
+    assert n_calls(calls) == 1
+    cancel_line(s, screen)
+    press_tab(s, shell, "bingsu config ")
+    assert screen.wait(lambda v: "schema" in "\n".join(v.lines()), stable=True), screen.lines()
+    assert n_calls(calls) == 1
+
+
+# 이것을 실패시키는 것: 이름만으로 PATH에서 bingsu를 찾는 것(앞선 가짜가 실행되어 표식이 생긴다).
+@pytest.mark.parametrize("shell", SHELL_PARAMS)
+def test_a_bingsu_earlier_on_path_never_runs(tmp_path, shell):
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "bingsu").write_text(f"#!/bin/sh\ntouch '{tmp_path}/fake-ran'\n")
+    (fake / "bingsu").chmod(0o755)
+    s, screen, calls, _ = wrapped(tmp_path, shell, path_prefix=str(fake))
+    press_tab(s, shell)
+    assert screen.wait(lambda v: "setup" in "\n".join(v.lines()), stable=True), screen.lines()
+    assert not (tmp_path / "fake-ran").exists()
+    assert n_calls(calls) == 1
+
+
+# 이것을 실패시키는 것: 실패(빈 출력, 오류 종료, 깨진 스크립트, 아무것도 정의하지 않는 스크립트, 바이너리 없음)를
+# 기억하지 않아 Tab마다 다시 시도하는 것, 오류를 화면에 내는 것, 스스로를 되부르는 것(멈춤).
+@pytest.mark.parametrize("mode", ["empty", "fail", "garbage", "inert", "missing"])
+@pytest.mark.parametrize("shell", SHELL_PARAMS)
+def test_a_failing_binary_is_quiet_and_not_retried(tmp_path, shell, mode):
+    s, screen, calls, _ = wrapped(tmp_path, shell, mode=mode)
+    for _round in range(2):
+        press_tab(s, shell)
+        screen.wait(lambda v: False, timeout=2)
+        text = "\n".join(screen.lines())
+        assert not re.search(r"not found|no such|garbage|syntax|parse|error|boom|unbalanced", text, re.I), text
+        cancel_line(s, screen)
+    assert n_calls(calls) == (0 if mode == "missing" else 1)
+
+
+# 이것을 실패시키는 것: 이름이 틀리거나 stdout에 다른 글을 섞는 것, 환경을 읽는 것(빈 환경에서 출력이 달라진다).
+def test_entry_prints_only_the_script_and_reads_no_environment(tmp_path):
+    real = Install(tmp_path).exe
+    outs = {}
+    for sh in ("zsh", "bash", "fish"):
+        a = subprocess.run([str(real), "__complete-v1", sh], env=trusted_env(tmp_path), capture_output=True)
+        b = subprocess.run([str(real), "__complete-v1", sh], env={}, capture_output=True)
+        assert a.returncode == 0 and a.stderr == b"" and a.stdout == b.stdout and len(a.stdout) > 2000, sh
+        outs[sh] = a.stdout
+    assert b"_bingsu_opts" in outs["zsh"] and b"_bingsu_pick" in outs["bash"] and b"__bingsu_state" in outs["fish"]
+    for args in ([], ["nu"], ["zsh", "bash"], ["-h"], ["--help"], ["ZSH"]):
+        r = subprocess.run([str(real), "__complete-v1", *args], env={}, capture_output=True)
+        assert r.returncode == 2 and r.stdout == b"", args
+    helped = subprocess.run([str(real), "--help"], env={}, capture_output=True).stdout
+    assert b"__complete" not in helped
+
+
+# 이것을 실패시키는 것: 스텁의 `export -n _bingsu_comp_tried`나 `export -n -f _bingsu_complete`를 빼는 것,
+# 불러온 스크립트 끝의 `export -n -f`를 빼는 것(`set -a` 아래에서 변수나 함수가 자식 환경에 샌다).
+@pytest.mark.skipif(not under_test("bash"), reason="bash not under test")
+def test_bash_set_a_leaks_nothing_through_the_first_tab(tmp_path):
+    init, env = init_file(tmp_path, "bash")
+    script = (f'set -a; source "{init}"; COMP_WORDS=(bingsu ""); COMP_CWORD=1; _bingsu_complete; '
+              'echo "N=${#COMPREPLY[@]}"; env | grep -c _bingsu')
+    r = subprocess.run(["bash", "--noprofile", "--norc", "-c", script], env=env, capture_output=True, text=True)
+    assert "N=8" in r.stdout and r.stdout.strip().splitlines()[-1] == "0", r

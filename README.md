@@ -128,8 +128,9 @@ The init line also sets up tab completion. `bingsu <Tab>` offers every command, 
 `bingsu list <Tab>` their subcommands, and `-<Tab>` the options of the command (an option already on the line is not
 offered again; a used operand is not either), with the values of options such as `--format`, `--icons` and `--mode`, the shells for
 `init`, segment names for `explain` and diagnostic codes for `help`. zsh and fish show a one-line description beside each
-candidate; bash lists the words only. The lists are baked into the init output, so completing reads no settings and
-starts no program. zsh needs `compinit` to have run before the init line, which oh-my-zsh and most setups do; otherwise
+candidate; bash lists the words only. Init writes only a small stub, so shell start runs nothing new. The first Tab runs the
+binary that init pinned once (`bingsu __complete-v1`, never a `bingsu` found on `PATH`) to load the lists; later Tabs
+start nothing, and completing reads no settings. If that run fails, completion stays off until init runs again. zsh needs `compinit` to have run before the init line, which oh-my-zsh and most setups do; otherwise
 add `autoload -Uz compinit && compinit` before it (without `compinit`, init still loads and prints nothing extra, but
 nothing completes). `prompt` and the internal entry points are not offered.
 

@@ -276,7 +276,9 @@ fn render_parts(inp: &ScriptInputs<'_>, parts: [&str; 2], out: &mut Vec<u8>) {
         substitute(inp, t.as_bytes(), out);
         out.push(b'\n');
     }
-    out.extend_from_slice(super::completion::render(inp.shell).as_bytes());
+    let mut exe = Vec::new();
+    encode_word(inp.shell, inp.exe, &mut exe);
+    out.extend_from_slice(&super::completion::stub(inp.shell, &exe));
     export_roots(inp, out);
 }
 
@@ -560,6 +562,28 @@ mod tests {
                 if shell == Shell::Bash { 4 } else { 1 },
                 "{shell:?}"
             );
+        }
+    }
+
+    // 이것을 실패시키는 것: init 출력에 완성 스크립트 전체를 넣는 것, 완성 호출을 훅이 쓰는 고정 경로 단어 말고 이름으로 쓰는 것,
+    // 같은 경로를 다르게 인용하는 것.
+    #[test]
+    fn completion_is_a_stub_that_calls_the_pinned_binary() {
+        for shell in [Shell::Zsh, Shell::Bash, Shell::Fish] {
+            let s = script(shell, b"/h");
+            let mut word = Vec::new();
+            encode_word(shell, b"/bin/bingsu", &mut word);
+            word.extend_from_slice(b" __complete-v1 ");
+            assert_eq!(count(&s, &word), 1, "{shell:?}");
+            assert_eq!(count(&s, b"__complete-v1"), 1, "{shell:?}");
+            for full in [&b"_bingsu_opts"[..], b"_bingsu_pick", b"__bingsu_arg"] {
+                assert_eq!(
+                    count(&s, full),
+                    0,
+                    "{shell:?} {}",
+                    String::from_utf8_lossy(full)
+                );
+            }
         }
     }
 }
