@@ -1,5 +1,6 @@
 //! `bingsu init <shell>`: stdout carries only the connection script;
 //! diagnostics go to stderr.
+mod completion;
 pub(crate) mod exe_path;
 pub(super) mod pinned;
 pub(super) mod prime;

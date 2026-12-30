@@ -91,6 +91,17 @@ def test_notice_once_with_ohmyzsh(tmp_path):
     assert s.close().count(NOTICE) == 1
 
 
+# oh-my-zsh runs compinit before the init line, so the init line alone registers `_bingsu`.
+# 이것을 실패시키는 것: init이 compdef로 등록하지 않는 것, 설명(`--`) 없이 낱말만 내는 것.
+def test_ohmyzsh_completes_bingsu(tmp_path):
+    s, inst, screen = start(tmp_path)
+    settle(screen)
+    s.p.send("bingsu \t")
+    assert screen.wait(lambda v: any("config" in l and "-- check, list, edit" in l for l in v.lines()), stable=True), screen.lines()
+    assert any(l.lstrip().startswith("setup") for l in screen.lines()), screen.lines()
+    s.p.send("\x03")
+
+
 # 이것을 실패시키는 것: 고정한 커밋인지 확인하지 않는 것.
 def test_tree_at_another_commit_is_refused(tmp_path, monkeypatch):
     tree = tmp_path / "other"

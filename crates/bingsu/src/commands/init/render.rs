@@ -276,6 +276,7 @@ fn render_parts(inp: &ScriptInputs<'_>, parts: [&str; 2], out: &mut Vec<u8>) {
         substitute(inp, t.as_bytes(), out);
         out.push(b'\n');
     }
+    out.extend_from_slice(super::completion::render(inp.shell).as_bytes());
     export_roots(inp, out);
 }
 
