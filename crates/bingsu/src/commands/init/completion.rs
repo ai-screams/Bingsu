@@ -18,6 +18,11 @@ use bingsu_core::shell_word::Shell;
 /// Commands in the table that are not for a user to type.
 const EXCLUDED: &[&str] = &["prompt"];
 
+/// Options that only parse after another one: `(command, subject, option,
+/// the option it needs first)`. The usage line writes them nested
+/// (`[--preview [--icons ...]]`); a test pins this table to that line.
+const REQUIRES: &[(&str, &str, &str, &str)] = &[("list", "presets", "--icons", "--preview")];
+
 /// What `-h` and `--help` do, as the help text says it.
 const HELP_WHAT: &str = "print this help";
 
@@ -38,6 +43,8 @@ struct OptSpec {
     flag: String,
     what: &'static str,
     values: Values,
+    /// The option that must be on the line before this one is offered.
+    needs: Option<&'static str>,
 }
 
 /// Where a word stands: the path of command words typed so far.
@@ -92,6 +99,7 @@ fn help_opts(opts: &mut Vec<OptSpec>) {
             flag: flag.to_owned(),
             what: HELP_WHAT,
             values: Values::Flag,
+            needs: None,
         });
     }
 }
@@ -105,6 +113,7 @@ fn take_opts(opts: &[Opt], keep: impl Fn(&str) -> bool) -> (Vec<OptSpec>, Values
                 flag: flag.to_owned(),
                 what: o.what,
                 values,
+                needs: None,
             }),
             (None, values) => operand = values,
             _ => {}
@@ -147,6 +156,7 @@ fn nodes() -> Vec<Node> {
             flag: c.name.to_owned(),
             what: c.what,
             values: Values::Flag,
+            needs: None,
         });
     }
     help_opts(&mut top.opts);
@@ -166,6 +176,12 @@ fn nodes() -> Vec<Node> {
             let mut n = leaf(vec![c.name, s.name], s, |_| true);
             let (mut more, _) = take_opts(c.opts, owned);
             n.opts.append(&mut more);
+            for o in &mut n.opts {
+                o.needs = REQUIRES
+                    .iter()
+                    .find(|r| r.0 == c.name && r.1 == s.name && r.2 == o.flag)
+                    .map(|r| r.3);
+            }
             out.push(n);
         }
     }
@@ -183,11 +199,50 @@ fn key(path: &[&str]) -> String {
 
 /// The `case` pattern that lists every place a command word leads to.
 fn transitions(nodes: &[Node]) -> String {
-    let mut arms: Vec<String> = Vec::new();
-    for n in nodes.iter().filter(|n| !n.path.is_empty()) {
-        arms.push(format!("'{}'", key(&n.path)));
+    let arms: Vec<String> = nodes
+        .iter()
+        .filter(|n| !n.path.is_empty())
+        .map(|n| format!("'{}'", key(&n.path)))
+        .collect();
+    arms.join("|")
+}
+
+/// `'node --flag'` patterns of the options that take a value (`valued`) or
+/// do not. Empty when there is none.
+fn flag_patterns(nodes: &[Node], valued: bool) -> String {
+    let mut arms = Vec::new();
+    for n in nodes {
+        for o in &n.opts {
+            if (o.values != Values::Flag) == valued {
+                arms.push(format!("'{} {}'", key(&n.path), o.flag));
+            }
+        }
     }
     arms.join("|")
+}
+
+/// A word the scripts hand to `compadd`, `compgen -W` or `complete -a`
+/// unquoted. Nothing a shell would expand, split or glob.
+fn word_ok(w: &str) -> bool {
+    !w.is_empty()
+        && w.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+}
+
+fn check_words(nodes: &[Node]) {
+    for n in nodes {
+        let kids = n.kids.iter().map(|k| k.0);
+        let flags = n.opts.iter().map(|o| o.flag.as_str());
+        let mut values: Vec<&str> = Vec::new();
+        for v in n.opts.iter().map(|o| &o.values).chain(Some(&n.operand)) {
+            if let Values::Words(w) = v {
+                values.extend(w.iter().map(String::as_str));
+            }
+        }
+        for w in kids.chain(flags).chain(values) {
+            debug_assert!(word_ok(w), "completion: word {w:?} needs quoting");
+        }
+    }
 }
 
 fn zsh_quote(s: &str) -> String {
@@ -199,73 +254,94 @@ fn zsh_item(name: &str, what: &str) -> String {
     zsh_quote(&format!("{}:{}", name, what.replace(':', "\\:")))
 }
 
+/// The operand or subcommand candidates of a node, or `None` when it has no
+/// arguments. `compadd`, `_files` or `_describe` for zsh.
+fn zsh_args(n: &Node) -> Option<String> {
+    if !n.kids.is_empty() {
+        let kids = n
+            .kids
+            .iter()
+            .map(|(name, what)| zsh_item(name, what))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some(format!("k=( {kids} ); _describe -t commands command k"));
+    }
+    match &n.operand {
+        Values::File => Some("_files".to_owned()),
+        Values::Words(w) => Some(format!("compadd -- {}", w.join(" "))),
+        Values::Free => Some(":".to_owned()),
+        Values::Flag => None,
+    }
+}
+
 fn zsh(nodes: &[Node], out: &mut String) {
+    // The tag is `flags`, not `options`: compsys offers an `options` tag only
+    // for a word that starts with a dash, so options after a used operand
+    // (`bingsu init zsh <Tab>`) would never list.
+    // `seen` and `used` come from the caller's walk (dynamic scope).
     out.push_str(
-        "_bingsu_opts() {\n  local -a o seen\n  local s\n  seen=( \"${(@)words[2,CURRENT-1]}\" )\n  for s in \"$@\"; do\n    (( ${seen[(I)${s%%:*}]} )) || o+=( \"$s\" )\n  done\n  (( ${#o} )) && _describe -t options option o\n}\n",
+        "_bingsu_opts() {\n  local -a o\n  local s\n  for s in \"$@\"; do\n    (( ${seen[(Ie)${s%%:*}]} )) || o+=( \"$s\" )\n  done\n  (( ${#o} )) && _describe -t flags option o\n}\n",
     );
-    out.push_str("_bingsu() {\n  local node=bingsu w\n  local -a k seen\n  seen=( \"${(@)words[2,CURRENT-1]}\" )\n  for w in \"${(@)seen}\"; do\n    case \"$node $w\" in\n      ");
+    out.push_str("_bingsu() {\n  local node=bingsu w pend= i\n  local -i used=0\n  local -a seen k g\n  for (( i = 2; i < CURRENT; i++ )); do\n    w=$words[i]\n    if [[ -n $pend ]]; then pend=; continue; fi\n    case \"$node $w\" in\n      ");
     out.push_str(&transitions(nodes));
-    out.push_str(") node=\"$node $w\" ;;\n    esac\n  done\n  case $node in\n");
+    out.push_str(") node=\"$node $w\" ;;\n      ");
+    out.push_str(&flag_patterns(nodes, true));
+    out.push_str(") pend=$w; seen+=( \"$w\" ) ;;\n      ");
+    out.push_str(&flag_patterns(nodes, false));
+    out.push_str(") seen+=( \"$w\" ) ;;\n      *) [[ $w == -* ]] || used=$(( used + 1 )) ;;\n    esac\n  done\n");
+    out.push_str("  if [[ -n $pend ]]; then\n    case \"$node $pend\" in\n");
     for n in nodes {
-        out.push_str(&format!("    {})\n", zsh_quote(&key(&n.path))));
-        let valued: Vec<&OptSpec> = n.opts.iter().filter(|o| o.values != Values::Flag).collect();
-        if !valued.is_empty() {
-            out.push_str("      case $words[CURRENT-1] in\n");
-            for o in valued {
-                let act = match &o.values {
-                    Values::File => "_files".to_owned(),
-                    Values::Words(w) => format!("compadd -- {}", w.join(" ")),
-                    _ => ":".to_owned(),
-                };
-                out.push_str(&format!("        {}) {act}; return ;;\n", o.flag));
-            }
-            out.push_str("      esac\n");
-        }
-        let items = |o: &[OptSpec]| {
-            o.iter()
-                .map(|o| zsh_item(&o.flag, o.what))
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let has_args = !n.kids.is_empty() || n.operand != Values::Flag;
-        let opt_call = if n.opts.is_empty() {
-            String::new()
-        } else {
-            format!("_bingsu_opts {}", items(&n.opts))
-        };
-        let arg_call = if !n.kids.is_empty() {
-            let kids = n
-                .kids
-                .iter()
-                .map(|(name, what)| zsh_item(name, what))
-                .collect::<Vec<_>>()
-                .join(" ");
-            format!("k=( {kids} ); _describe -t commands command k")
-        } else {
-            match &n.operand {
+        for o in n.opts.iter().filter(|o| o.values != Values::Flag) {
+            let act = match &o.values {
                 Values::File => "_files".to_owned(),
                 Values::Words(w) => format!("compadd -- {}", w.join(" ")),
-                _ => ":".to_owned(),
-            }
-        };
-        if has_args && !opt_call.is_empty() {
-            out.push_str(&format!(
-                "      if [[ $PREFIX == -* ]]; then {opt_call}; else {arg_call}; fi\n"
+                _ => continue,
+            };
+            out.push_str(&format!("      '{} {}') {act} ;;\n", key(&n.path), o.flag));
+        }
+    }
+    out.push_str("    esac\n    return\n  fi\n  case $node in\n");
+    for n in nodes {
+        out.push_str(&format!("    {})\n", zsh_quote(&key(&n.path))));
+        let item = |o: &OptSpec| zsh_item(&o.flag, o.what);
+        let plain: Vec<String> = n
+            .opts
+            .iter()
+            .filter(|o| o.needs.is_none())
+            .map(item)
+            .collect();
+        let gated: Vec<&OptSpec> = n.opts.iter().filter(|o| o.needs.is_some()).collect();
+        let mut opt_call = String::new();
+        if let Some(need) = gated.first().and_then(|o| o.needs) {
+            debug_assert!(gated.iter().all(|o| o.needs == Some(need)));
+            let items = gated.iter().map(|o| item(o)).collect::<Vec<_>>().join(" ");
+            opt_call.push_str(&format!(
+                "g=(); (( ${{seen[(Ie){need}]}} )) && g=( {items} ); "
             ));
-        } else if has_args {
-            out.push_str(&format!("      {arg_call}\n"));
-        } else if !opt_call.is_empty() {
-            out.push_str(&format!("      {opt_call}\n"));
+        }
+        if !plain.is_empty() || !gated.is_empty() {
+            opt_call.push_str(&format!("_bingsu_opts {} \"${{(@)g}}\"", plain.join(" ")));
+        }
+        match (zsh_args(n), opt_call.is_empty()) {
+            (Some(args), false) => out.push_str(&format!(
+                "      if [[ $PREFIX == -* ]] || (( used )); then {opt_call}; else {args}; fi\n"
+            )),
+            (Some(args), true) => out.push_str(&format!(
+                "      if [[ $PREFIX != -* ]] && (( ! used )); then {args}; fi\n"
+            )),
+            (None, false) => out.push_str(&format!("      {opt_call}\n")),
+            (None, true) => {}
         }
         out.push_str("      ;;\n");
     }
     out.push_str("  esac\n}\n");
-    // Top level runs under the user's options. `whence -w` needs no module
-    // (`$+functions[...]` fails under NO_UNSET without zsh/parameter and under
-    // KSH_ARRAYS with GLOB_SUBST), and the `if` form survives ERR_EXIT when
-    // compinit has not run.
+    // Top level runs under the user's options. A shell function is the only
+    // thing that may be called: `whence -w` also passes for an executable
+    // named compdef on PATH, which would run at shell start. `typeset -f`
+    // needs no module (`$+functions[...]` fails under NO_UNSET without
+    // zsh/parameter) and the `if` form survives ERR_EXIT without compinit.
     out.push_str(
-        "if \\builtin whence -w compdef >/dev/null 2>&1; then compdef _bingsu bingsu; fi\n",
+        "if \\builtin typeset -f compdef >/dev/null 2>&1; then compdef _bingsu bingsu; fi\n",
     );
 }
 
@@ -274,50 +350,62 @@ fn bash_quote(s: &str) -> String {
 }
 
 fn bash(nodes: &[Node], out: &mut String) {
-    out.push_str("_bingsu_pick() {\n  local IFS=$' \\t\\n'\n  mapfile -t COMPREPLY < <(compgen -W \"$1\" -- \"$cur\")\n}\n");
-    out.push_str("_bingsu_complete() {\n  local cur=${COMP_WORDS[COMP_CWORD]} prev node=bingsu w i\n  prev=${COMP_WORDS[COMP_CWORD-1]}\n  COMPREPLY=()\n  for (( i = 1; i < COMP_CWORD; i++ )); do\n    w=${COMP_WORDS[i]}\n    case \"$node $w\" in\n      ");
+    // `seen` and `cur` come from the caller (dynamic scope). Options already
+    // on the line are dropped from the candidates.
+    out.push_str("_bingsu_pick() {\n  local IFS=$' \\t\\n' x out=\n  for x in $1; do\n    [[ $seen == *\" $x \"* ]] || out+=\"$x \"\n  done\n  mapfile -t COMPREPLY < <(compgen -W \"$out\" -- \"$cur\")\n}\n");
+    out.push_str("_bingsu_complete() {\n  local cur=${COMP_WORDS[COMP_CWORD]} node=bingsu w pend= seen=' ' ow i\n  local -i used=0\n  COMPREPLY=()\n  for (( i = 1; i < COMP_CWORD; i++ )); do\n    w=${COMP_WORDS[i]}\n    if [[ -n $pend ]]; then pend=; continue; fi\n    case \"$node $w\" in\n      ");
     out.push_str(&transitions(nodes));
-    out.push_str(") node=\"$node $w\" ;;\n    esac\n  done\n  case $node in\n");
+    out.push_str(") node=\"$node $w\" ;;\n      ");
+    out.push_str(&flag_patterns(nodes, true));
+    out.push_str(") pend=$w; seen+=\"$w \" ;;\n      ");
+    out.push_str(&flag_patterns(nodes, false));
+    out.push_str(") seen+=\"$w \" ;;\n      *) [[ $w == -* ]] || used=$(( used + 1 )) ;;\n    esac\n  done\n");
     let files = "compopt -o filenames; mapfile -t COMPREPLY < <(compgen -f -- \"$cur\")";
+    out.push_str("  if [[ -n $pend ]]; then\n    case \"$node $pend\" in\n");
     for n in nodes {
-        out.push_str(&format!("    {})\n", bash_quote(&key(&n.path))));
-        let valued: Vec<&OptSpec> = n.opts.iter().filter(|o| o.values != Values::Flag).collect();
-        if !valued.is_empty() {
-            out.push_str("      case $prev in\n");
-            for o in valued {
-                let act = match &o.values {
-                    Values::File => files.to_owned(),
-                    Values::Words(w) => format!("_bingsu_pick {}", bash_quote(&w.join(" "))),
-                    _ => ":".to_owned(),
-                };
-                out.push_str(&format!("        {}) {act}; return ;;\n", o.flag));
-            }
-            out.push_str("      esac\n");
-        }
-        let opt_words = n
-            .opts
-            .iter()
-            .map(|o| o.flag.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let arg_call = if !n.kids.is_empty() {
-            let names = n.kids.iter().map(|k| k.0).collect::<Vec<_>>().join(" ");
-            format!("_bingsu_pick {}", bash_quote(&names))
-        } else {
-            match &n.operand {
+        for o in n.opts.iter().filter(|o| o.values != Values::Flag) {
+            let act = match &o.values {
                 Values::File => files.to_owned(),
                 Values::Words(w) => format!("_bingsu_pick {}", bash_quote(&w.join(" "))),
-                _ => ":".to_owned(),
+                _ => continue,
+            };
+            out.push_str(&format!("      '{} {}') {act} ;;\n", key(&n.path), o.flag));
+        }
+    }
+    out.push_str("    esac\n    return\n  fi\n  case $node in\n");
+    for n in nodes {
+        out.push_str(&format!("    {})\n", bash_quote(&key(&n.path))));
+        let plain: Vec<&str> = n
+            .opts
+            .iter()
+            .filter(|o| o.needs.is_none())
+            .map(|o| o.flag.as_str())
+            .collect();
+        let mut opt_call = format!("ow={}; ", bash_quote(&plain.join(" ")));
+        for o in n.opts.iter().filter(|o| o.needs.is_some()) {
+            let need = o.needs.unwrap_or_default();
+            opt_call.push_str(&format!(
+                "[[ $seen == *' {need} '* ]] && ow+=' {}'; ",
+                o.flag
+            ));
+        }
+        opt_call.push_str("_bingsu_pick \"$ow\"");
+        let args = if !n.kids.is_empty() {
+            let names = n.kids.iter().map(|k| k.0).collect::<Vec<_>>().join(" ");
+            Some(format!("_bingsu_pick {}", bash_quote(&names)))
+        } else {
+            match &n.operand {
+                Values::File => Some(files.to_owned()),
+                Values::Words(w) => Some(format!("_bingsu_pick {}", bash_quote(&w.join(" ")))),
+                Values::Free => Some(":".to_owned()),
+                Values::Flag => None,
             }
         };
-        let has_args = !n.kids.is_empty() || n.operand != Values::Flag;
-        let opt_call = format!("_bingsu_pick {}", bash_quote(&opt_words));
-        if has_args {
-            out.push_str(&format!(
-                "      if [[ $cur == -* ]]; then {opt_call}; else {arg_call}; fi\n"
-            ));
-        } else {
-            out.push_str(&format!("      {opt_call}\n"));
+        match args {
+            Some(a) => out.push_str(&format!(
+                "      if [[ $cur == -* ]] || (( used )); then {opt_call}; else {a}; fi\n"
+            )),
+            None => out.push_str(&format!("      {opt_call}\n")),
         }
         out.push_str("      ;;\n");
     }
@@ -332,16 +420,21 @@ fn fish_quote(s: &str) -> String {
 
 fn fish(nodes: &[Node], out: &mut String) {
     out.push_str("complete -e -c bingsu\ncomplete -c bingsu -f\n");
-    out.push_str("function __bingsu_node\n  set -l node bingsu\n  set -l toks (commandline -opc)\n  set -e toks[1]\n  for w in $toks\n    switch \"$node $w\"\n      case ");
-    out.push_str(&transitions(nodes).split('|').collect::<Vec<_>>().join(" "));
-    out.push_str("\n        set node \"$node $w\"\n    end\n  end\n  echo $node\nend\n");
-    out.push_str("function __bingsu_at\n  test (__bingsu_node) = $argv[1]\nend\n");
-    out.push_str("function __bingsu_unseen\n  not contains -- $argv[1] (commandline -opc)\nend\n");
-    // An option that takes a value must also match while its value is being
-    // completed, when the option is the last word before the cursor.
-    out.push_str("function __bingsu_unseen_value\n  set -l t (commandline -opc)\n  set -e t[-1]\n  not contains -- $argv[1] $t\nend\n");
+    let fish_case = |s: String| s.split('|').collect::<Vec<_>>().join(" ");
+    out.push_str("function __bingsu_state\n  set -g __bingsu_node bingsu\n  set -g __bingsu_used 0\n  set -g __bingsu_pend ''\n  set -g __bingsu_seen\n  set -l toks (commandline -opc)\n  set -e toks[1]\n  for w in $toks\n    if test -n \"$__bingsu_pend\"\n      set __bingsu_pend ''\n      continue\n    end\n    switch \"$__bingsu_node $w\"\n      case ");
+    out.push_str(&fish_case(transitions(nodes)));
+    out.push_str("\n        set __bingsu_node \"$__bingsu_node $w\"\n      case ");
+    out.push_str(&fish_case(flag_patterns(nodes, true)));
+    out.push_str("\n        set __bingsu_pend $w\n        set -a __bingsu_seen $w\n      case ");
+    out.push_str(&fish_case(flag_patterns(nodes, false)));
+    out.push_str("\n        set -a __bingsu_seen $w\n      case '*'\n        switch $w\n          case '-*'\n          case '*'\n            set __bingsu_used (math $__bingsu_used + 1)\n        end\n    end\n  end\nend\n");
+    out.push_str("function __bingsu_arg\n  __bingsu_state\n  test \"$__bingsu_node\" = $argv[1]; and test $__bingsu_used -eq 0; and test -z \"$__bingsu_pend\"\nend\n");
+    // An option matches while its own value is being completed, when it is
+    // the pending one; otherwise only when it is unseen and its needs are on
+    // the line.
+    out.push_str("function __bingsu_opt\n  __bingsu_state\n  test \"$__bingsu_node\" = $argv[1]; or return 1\n  test \"$__bingsu_pend\" = $argv[2]; and return 0\n  test -n \"$__bingsu_pend\"; and return 1\n  contains -- $argv[2] $__bingsu_seen; and return 1\n  if set -q argv[3]\n    contains -- $argv[3] $__bingsu_seen; or return 1\n  end\n  return 0\nend\n");
     for n in nodes {
-        let at = format!("__bingsu_at \"{}\"", key(&n.path));
+        let at = format!("__bingsu_arg \"{}\"", key(&n.path));
         for (name, what) in &n.kids {
             out.push_str(&format!(
                 "complete -c bingsu -n {} -a {} -d {}\n",
@@ -362,12 +455,8 @@ fn fish(nodes: &[Node], out: &mut String) {
             _ => {}
         }
         for o in &n.opts {
-            let seen = if o.values == Values::Flag {
-                "__bingsu_unseen"
-            } else {
-                "__bingsu_unseen_value"
-            };
-            let cond = format!("{at}; and {seen} {}", o.flag);
+            let need = o.needs.map(|x| format!(" {x}")).unwrap_or_default();
+            let cond = format!("__bingsu_opt \"{}\" {}{need}", key(&n.path), o.flag);
             let flag = if o.flag == "-h" {
                 "-s h".to_owned()
             } else {
@@ -391,6 +480,7 @@ fn fish(nodes: &[Node], out: &mut String) {
 /// The completion script for `shell`, to append after the hook.
 pub fn render(shell: Shell) -> String {
     let nodes = nodes();
+    check_words(&nodes);
     let mut out = String::new();
     match shell {
         Shell::Zsh => zsh(&nodes, &mut out),
@@ -458,16 +548,22 @@ mod tests {
                                 && name
                                     .bytes()
                                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-                            if word && (t.contains("_describe") || t.contains("_bingsu_opts ")) {
+                            if word
+                                && (t.contains("_describe")
+                                    || t.contains("_bingsu_opts ")
+                                    || t.contains("g=( "))
+                            {
                                 out.insert(name.to_owned());
                             }
                         }
                     }
                 }
                 Shell::Bash => {
-                    for rest in t.split("_bingsu_pick '").skip(1) {
-                        let words = rest.split('\'').next().unwrap_or("");
-                        out.extend(words.split(' ').map(str::to_owned));
+                    for delim in ["_bingsu_pick '", "ow='", "ow+=' "] {
+                        for rest in t.split(delim).skip(1) {
+                            let words = rest.split('\'').next().unwrap_or("");
+                            out.extend(words.split(' ').map(str::to_owned));
+                        }
                     }
                 }
                 Shell::Fish => {
@@ -556,7 +652,8 @@ mod tests {
                 // `--format` of `list presets` is not a table option of `list`
                 // itself, but `--icons` belongs to one node and is written once.
                 let got = text.matches(&format!("'{list}'")).count()
-                    + text.matches(&format!("-- {list};")).count();
+                    + text.matches(&format!("-- {list};")).count()
+                    + text.matches(&format!("-- {list} ;")).count();
                 assert_eq!(got, *n, "{shell:?} {list}");
             }
         }
@@ -660,6 +757,202 @@ mod tests {
                 "{shell:?}: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
+        }
+    }
+
+    /// What a node offers, in table order: subcommands, options, operand.
+    fn context_line(n: &Node) -> (String, String, String) {
+        let kids = n.kids.iter().map(|k| k.0).collect::<Vec<_>>().join(" ");
+        let opts = n
+            .opts
+            .iter()
+            .map(|o| o.flag.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let operand = match &n.operand {
+            Values::Flag | Values::Free => String::new(),
+            Values::File => "FILE".to_owned(),
+            Values::Words(w) => w.join(" "),
+        };
+        (kids, opts, operand)
+    }
+
+    fn expected_contexts() -> Vec<(&'static str, &'static str, &'static str, String)> {
+        let h = "-h --help";
+        let seg = segments().join(" ");
+        let code = codes().join(" ");
+        vec![
+            (
+                "bingsu",
+                "config doctor explain help init list reload setup",
+                "--version -h --help",
+                String::new(),
+            ),
+            (
+                "bingsu config",
+                "check edit path schema use",
+                h,
+                String::new(),
+            ),
+            (
+                "bingsu config check",
+                "",
+                "--explain --format -h --help",
+                String::new(),
+            ),
+            ("bingsu config edit", "", h, String::new()),
+            ("bingsu config path", "", h, String::new()),
+            (
+                "bingsu config schema",
+                "",
+                "--theme -h --help",
+                String::new(),
+            ),
+            ("bingsu config use", "", h, "FILE".to_owned()),
+            (
+                "bingsu doctor",
+                "",
+                "--format --terminal --evidence-stdin -h --help",
+                String::new(),
+            ),
+            (
+                "bingsu explain",
+                "",
+                "--width --config --format -h --help",
+                seg,
+            ),
+            ("bingsu help", "", h, code),
+            ("bingsu init", "", h, "zsh bash fish".to_owned()),
+            (
+                "bingsu list",
+                "presets segments flavors roles shorteners icons",
+                h,
+                String::new(),
+            ),
+            (
+                "bingsu list presets",
+                "",
+                "--preview --icons",
+                String::new(),
+            ),
+            ("bingsu list segments", "", "", String::new()),
+            ("bingsu list flavors", "", "", String::new()),
+            ("bingsu list roles", "", "", String::new()),
+            ("bingsu list shorteners", "", "", String::new()),
+            ("bingsu list icons", "", "", String::new()),
+            ("bingsu reload", "", h, String::new()),
+            (
+                "bingsu setup",
+                "",
+                "--yes --plain --no-motion --icons --mode -h --help",
+                String::new(),
+            ),
+        ]
+    }
+
+    // 이것을 실패시키는 것: 한 맥락의 후보를 다른 맥락과 맞바꾸는 것(config edit와 config schema의 옵션 목록 맞바꿈),
+    // 옵션·하위 명령·피연산자 하나를 빼거나 더하는 것.
+    #[test]
+    fn each_context_has_its_own_candidates() {
+        let nodes = nodes();
+        let want = expected_contexts();
+        assert_eq!(nodes.len(), want.len());
+        for (n, (k, kids, opts, operand)) in nodes.iter().zip(&want) {
+            assert_eq!(key(&n.path), *k);
+            assert_eq!(
+                context_line(n),
+                (kids.to_string(), opts.to_string(), operand.clone()),
+                "{k}"
+            );
+        }
+    }
+
+    /// The words one `case` arm of the bash script offers (options with their
+    /// gated ones, subcommands, operand words).
+    fn bash_arm_words(text: &str, key: &str) -> BTreeSet<String> {
+        let head = format!("    '{key}')\n");
+        let start = text.find(&head).expect("arm") + head.len();
+        let arm = &text[start
+            ..text[start..]
+                .find("      ;;")
+                .map(|i| i + start)
+                .expect("end")];
+        offered(Shell::Bash, arm)
+    }
+
+    // 이것을 실패시키는 것: bash 스크립트의 한 맥락(case 팔)이 다른 맥락의 목록을 쓰는 것, 한 팔에서 옵션이나 값을 빼는 것
+    // (전체 낱말 집합 검사는 놓친다).
+    #[test]
+    fn each_bash_arm_offers_only_its_context() {
+        let text = render(Shell::Bash);
+        for (n, (k, kids, opts, operand)) in nodes().iter().zip(expected_contexts()) {
+            let mut want: BTreeSet<String> = BTreeSet::new();
+            for part in [kids, opts, operand.as_str()] {
+                want.extend(
+                    part.split(' ')
+                        .filter(|w| !w.is_empty() && *w != "FILE")
+                        .map(str::to_owned),
+                );
+            }
+            assert_eq!(bash_arm_words(&text, &key(&n.path)), want, "{k}");
+        }
+    }
+
+    // 이것을 실패시키는 것: 사용법 줄에서 `--icons`를 `--preview` 안으로 중첩한 표기를 바꾸고 REQUIRES를 그대로 두는 것
+    // (표와 사용법 줄이 갈라진다), REQUIRES에서 줄을 빼는 것.
+    #[test]
+    fn option_order_table_matches_the_usage_line() {
+        let usage = super::super::super::usage::find(&["list", "presets"])
+            .expect("presets")
+            .args;
+        assert!(usage.contains("[--preview [--icons "), "{usage}");
+        assert_eq!(REQUIRES, [("list", "presets", "--icons", "--preview")]);
+        let n = nodes();
+        let presets = n
+            .iter()
+            .find(|n| n.path == ["list", "presets"])
+            .expect("node");
+        let icons = presets
+            .opts
+            .iter()
+            .find(|o| o.flag == "--icons")
+            .expect("icons");
+        assert_eq!(icons.needs, Some("--preview"));
+        assert!(
+            presets
+                .opts
+                .iter()
+                .filter(|o| o.flag != "--icons")
+                .all(|o| o.needs.is_none())
+        );
+    }
+
+    // 이것을 실패시키는 것: 따옴표 없이 셸에 넘기는 낱말에 셸이 풀 문자(공백, `$`, `*`, `;`, 따옴표)를 허용하는 것
+    // (word_ok를 항상 true로 하는 것), 낱말 검사를 render에서 빼는 것.
+    #[test]
+    fn words_given_unquoted_have_no_shell_characters() {
+        for bad in [
+            "", "a b", "a$b", "a*", "a;b", "a'b", "a\"b", "a`b", "a|b", "a(b", "~x", "a\\b", "a\nb",
+        ] {
+            assert!(!word_ok(bad), "{bad:?}");
+        }
+        for good in ["--format", "E201", "a.b", "x/y", "nerd"] {
+            assert!(word_ok(good), "{good}");
+        }
+        for n in nodes() {
+            check_words(std::slice::from_ref(&n));
+            for k in &n.kids {
+                assert!(word_ok(k.0));
+            }
+        }
+        if cfg!(debug_assertions) {
+            let bad = Node {
+                path: vec!["x"],
+                kids: vec![("a b", "")],
+                opts: Vec::new(),
+                operand: Values::Flag,
+            };
+            assert!(std::panic::catch_unwind(|| check_words(std::slice::from_ref(&bad))).is_err());
         }
     }
 }

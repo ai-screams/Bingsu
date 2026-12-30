@@ -126,7 +126,7 @@ bingsu init fish | source
 
 The init line also sets up tab completion. `bingsu <Tab>` offers every command, `bingsu config <Tab>` and
 `bingsu list <Tab>` their subcommands, and `-<Tab>` the options of the command (an option already on the line is not
-offered again in zsh and fish), with the values of options such as `--format`, `--icons` and `--mode`, the shells for
+offered again; a used operand is not either), with the values of options such as `--format`, `--icons` and `--mode`, the shells for
 `init`, segment names for `explain` and diagnostic codes for `help`. zsh and fish show a one-line description beside each
 candidate; bash lists the words only. The lists are baked into the init output, so completing reads no settings and
 starts no program. zsh needs `compinit` to have run before the init line, which oh-my-zsh and most setups do; otherwise
