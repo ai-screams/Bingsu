@@ -213,40 +213,59 @@ def test_zsh_without_compinit_runs_nothing_and_says_nothing(tmp_path):
 
 # ---- lazy loading: init writes a stub, the first Tab runs the pinned binary once ----
 
-def wrapped(tmp_path, shell, mode="ok", path_prefix=None):
-    """A PTY shell whose pinned `bingsu` is a wrapper: it appends a line to `calls` for each
-    `__complete-v1` call and then behaves as `mode` says (ok: the real binary; empty; fail; garbage; inert:
-    a script that is valid and defines nothing; missing: no program at the pinned path).
-    Returns (session, screen, calls file, marker dir)."""
+HEADER = "# bingsu completion v1"
+FOOTER = "# bingsu completion v1 end"
+
+
+def wrapper_text(real, calls, mode, envfile=None):
+    """A `bingsu` for the pinned path: logs each `__complete-v1` call to `calls` (and the environment it was
+    started with to `envfile`), then behaves as `mode` says. The real binary answers every other word."""
+    body = {
+        "ok": f'exec "{real}" "$@"',
+        "empty": "exit 0",
+        "fail": "echo boom >&2; exit 1",
+        "garbage": "echo '((( ${ garbage ;; fi'; exit 0",
+        # Valid and defines nothing, with no frame: never evaluated.
+        "inert": "echo true; exit 0",
+        # A frame around nothing: loads, defines nothing, and the retry must stop at the guard.
+        "hollow": f"echo '{HEADER}'; echo '{FOOTER}'; exit 0",
+        # A frame around text that is not a script: bash and zsh must stay quiet (fish cannot silence its parse errors).
+        "framed": f"echo '{HEADER}'; echo '((( ${{ garbage ;; fi'; echo '{FOOTER}'; exit 0",
+        # The real script without its footer, without its header, cut in the middle, and only the state function's name.
+        "nofooter": f'"{real}" "$@" | sed \'$d\'; exit 0',
+        "noheader": f'"{real}" "$@" | sed 1d; exit 0',
+        "truncated": f'"{real}" "$@" | head -c 1500; exit 0',
+        "fnonly": "echo 'function __bingsu_state'; exit 0",
+    }[mode]
+    dump = f'env > "{envfile}"; ' if envfile else ""
+    return (f'#!/bin/sh\nif [ "$1" = __complete-v1 ]; then echo x >> "{calls}"; {dump}{body}; fi\n'
+            f'exec "{real}" "$@"\n')
+
+
+def wrapped(tmp_path, shell, mode="ok", path_prefix=None, pre=""):
+    """A PTY shell whose pinned `bingsu` is a wrapper (see wrapper_text; `missing`: no program at the pinned path).
+    `pre` is shell text run before init is sourced (for example `set -e`). Returns (session, screen, calls file, inst)."""
     inst = Install(tmp_path)
     env = trusted_env(tmp_path)
-    marker = tmp_path / "marker"
-    marker.mkdir()
     if path_prefix:
         env["PATH"] = f"{path_prefix}:{env['PATH']}"
     init = tmp_path / f"init.{shell}"
     init.write_bytes(inst.init(shell, env))
     real = os.path.realpath(inst.exe)
     calls = tmp_path / "calls"
-    body = {
-        "ok": f'exec "{real}" "$@"',
-        "empty": "exit 0",
-        "fail": "echo boom >&2; exit 1",
-        "garbage": "echo '((( ${ garbage ;; fi'; exit 0",
-        "inert": "echo true; exit 0",
-    }.get(mode, "exit 0")
     inst.exe.unlink()
     if mode != "missing":
-        inst.exe.write_text(f'#!/bin/sh\nif [ "$1" = __complete-v1 ]; then echo x >> "{calls}"; {body}; fi\nexec "{real}" "$@"\n')
+        inst.exe.write_text(wrapper_text(real, calls, mode))
         inst.exe.chmod(0o755)
+    inst.real = real
     empty = tmp_path / "empty"
     empty.mkdir()
     s = Session(shell, env, cols=COLS, rows=ROWS)
-    pre = f"autoload -Uz compinit; compinit -u -d '{tmp_path}/zcompdump'; " if shell == "zsh" else ""
+    comp = f"autoload -Uz compinit; compinit -u -d '{tmp_path}/zcompdump'; " if shell == "zsh" else ""
     err = tmp_path / "init.err"
-    s.run(f'cd "{empty}"; {pre}source "{init}" 2>"{err}"', timeout=30)
+    s.run(f'cd "{empty}"; {pre}{comp}source "{init}" 2>"{err}"', timeout=30)
     assert err.read_text() == "", err.read_text()
-    return s, ScreenSession(s, ROWS, COLS), calls, marker
+    return s, ScreenSession(s, ROWS, COLS), calls, inst
 
 
 def n_calls(calls):
@@ -258,9 +277,16 @@ def press_tab(s, shell, typed="bingsu "):
     s.p.send(typed + "\t" * (2 if shell == "bash" else 1))
 
 
-def cancel_line(s, screen):
+def cancel_line(s):
     s.p.send("\x03")
     s.run("true", timeout=20)
+
+
+def rows_after(screen, typed="bingsu"):
+    """The non-blank screen rows below the line that holds `typed` (the last such row)."""
+    rows = screen.lines()
+    at = max((i for i, r in enumerate(rows) if r.rstrip().endswith(typed)), default=None)
+    return [r for r in rows[at + 1:] if r.strip()] if at is not None else ["<typed line not found>"]
 
 
 SHELL_PARAMS = [pytest.param(sh, marks=pytest.mark.skipif(not under_test(sh), reason=sh)) for sh in ("zsh", "bash", "fish")]
@@ -268,6 +294,7 @@ SHELL_PARAMS = [pytest.param(sh, marks=pytest.mark.skipif(not under_test(sh), re
 
 # 이것을 실패시키는 것: 스크립트를 init 출력에 되돌려 넣어 셸 시작에 바이너리를 부르는 것(시작 때 호출 수가 0이 아님),
 # 첫 Tab에서 후보를 내지 못하는 것, 두 번째 Tab에서 다시 부르는 것(호출 수가 2가 됨).
+# `tried` 확인을 빼는 것은 이 테스트가 아니라 아래 hollow 모드(틀이 맞고 아무것도 정의하지 않는 출력)가 잡는다.
 @pytest.mark.parametrize("shell", SHELL_PARAMS)
 def test_first_tab_runs_the_binary_once_and_lists(tmp_path, shell):
     s, screen, calls, _ = wrapped(tmp_path, shell)
@@ -277,7 +304,7 @@ def test_first_tab_runs_the_binary_once_and_lists(tmp_path, shell):
     text = "\n".join(screen.lines())
     assert (shell == "bash") == ("check, list, edit or choose the settings files" not in text), text
     assert n_calls(calls) == 1
-    cancel_line(s, screen)
+    cancel_line(s)
     press_tab(s, shell, "bingsu config ")
     assert screen.wait(lambda v: "schema" in "\n".join(v.lines()), stable=True), screen.lines()
     assert n_calls(calls) == 1
@@ -297,22 +324,54 @@ def test_a_bingsu_earlier_on_path_never_runs(tmp_path, shell):
     assert n_calls(calls) == 1
 
 
-# 이것을 실패시키는 것: 실패(빈 출력, 오류 종료, 깨진 스크립트, 아무것도 정의하지 않는 스크립트, 바이너리 없음)를
-# 기억하지 않아 Tab마다 다시 시도하는 것, 오류를 화면에 내는 것, 스스로를 되부르는 것(멈춤).
-@pytest.mark.parametrize("mode", ["empty", "fail", "garbage", "inert", "missing"])
+FAIL_MODES = ["empty", "fail", "garbage", "inert", "hollow", "nofooter", "noheader", "truncated", "fnonly", "missing"]
+
+
+# 이것을 실패시키는 것: 실패를 기억하지 않아 Tab마다 다시 시도하는 것, 화면에 어떤 글이든 내는 것(오류, 후보), 스스로를 되부르는 것,
+# 머리줄·꼬리줄 확인을 빼는 것(noheader와 nofooter는 진짜 스크립트라 불러오면 후보가 나온다; fish는 잘린 글을 source해 오류를 낸다),
+# `tried` 확인을 빼는 것(hollow가 되부름을 끝없이 만든다).
+@pytest.mark.parametrize("mode", FAIL_MODES)
 @pytest.mark.parametrize("shell", SHELL_PARAMS)
 def test_a_failing_binary_is_quiet_and_not_retried(tmp_path, shell, mode):
-    s, screen, calls, _ = wrapped(tmp_path, shell, mode=mode)
-    for _round in range(2):
+    s, screen, calls, inst = wrapped(tmp_path, shell, mode=mode)
+    for round_ in range(2):
         press_tab(s, shell)
         screen.wait(lambda v: False, timeout=2)
-        text = "\n".join(screen.lines())
-        assert not re.search(r"not found|no such|garbage|syntax|parse|error|boom|unbalanced", text, re.I), text
-        cancel_line(s, screen)
+        assert rows_after(screen) == [], screen.lines()
+        cancel_line(s)
+        if mode == "missing" and round_ == 0:
+            # Put a program at the pinned path between the Tabs: a retry would run it.
+            inst.exe.write_text(wrapper_text(inst.real, calls, "ok"))
+            inst.exe.chmod(0o755)
     assert n_calls(calls) == (0 if mode == "missing" else 1)
 
 
-# 이것을 실패시키는 것: 이름이 틀리거나 stdout에 다른 글을 섞는 것, 환경을 읽는 것(빈 환경에서 출력이 달라진다).
+# 이것을 실패시키는 것: bash 스텁에서 `_bingsu_load` 호출을 `if` 밖에 두는 것, 되부름의 `|| return 1`을 빼는 것(`set -e`에서 첫 Tab이
+# 실패하면 셸이 끝난다). (`eval`은 `if` 조건 안의 함수에서 도니 `set -e`가 적용되지 않는다: 그 보호는 호출 쪽 `if`가 한다.) (fish의 깨진 글은 오류를 숨길 수 없어서 틀이 막는다: 위 테스트.)
+@pytest.mark.skipif(not under_test("bash"), reason="bash not under test")
+@pytest.mark.parametrize("mode", ["garbage", "inert", "hollow", "framed"])
+def test_bash_set_e_survives_a_failed_first_tab(tmp_path, mode):
+    s, screen, calls, _ = wrapped(tmp_path, "bash", mode=mode, pre="set -e; ")
+    for _round in range(2):
+        press_tab(s, "bash")
+        screen.wait(lambda v: False, timeout=2)
+        assert rows_after(screen) == [], screen.lines()
+        cancel_line(s)   # a shell that ended on `set -e` cannot answer this
+    assert n_calls(calls) == 1
+
+
+# zsh evaluates the framed garbage with errors hidden and stays quiet too.
+@pytest.mark.skipif(not under_test("zsh"), reason="zsh not under test")
+def test_zsh_framed_garbage_is_quiet(tmp_path):
+    s, screen, calls, _ = wrapped(tmp_path, "zsh", mode="framed")
+    press_tab(s, "zsh")
+    screen.wait(lambda v: False, timeout=2)
+    assert rows_after(screen) == [], screen.lines()
+    assert n_calls(calls) == 1
+
+
+# 이것을 실패시키는 것: 이름이 틀리거나 stdout에 다른 글을 섞는 것, 환경을 읽는 것(빈 환경에서 출력이 달라진다), 꼬리줄 뒤에
+# 글을 덧붙이는 것, 머리줄·꼬리줄을 빼는 것. (생성기와 바이트 단위로 같은지는 Rust 단위 테스트 `the_entry_prints_what_the_generator_makes`.)
 def test_entry_prints_only_the_script_and_reads_no_environment(tmp_path):
     real = Install(tmp_path).exe
     outs = {}
@@ -320,6 +379,8 @@ def test_entry_prints_only_the_script_and_reads_no_environment(tmp_path):
         a = subprocess.run([str(real), "__complete-v1", sh], env=trusted_env(tmp_path), capture_output=True)
         b = subprocess.run([str(real), "__complete-v1", sh], env={}, capture_output=True)
         assert a.returncode == 0 and a.stderr == b"" and a.stdout == b.stdout and len(a.stdout) > 2000, sh
+        lines = a.stdout.decode().split("\n")
+        assert lines[0] == HEADER and lines[-2:] == [FOOTER, ""], sh
         outs[sh] = a.stdout
     assert b"_bingsu_opts" in outs["zsh"] and b"_bingsu_pick" in outs["bash"] and b"__bingsu_state" in outs["fish"]
     for args in ([], ["nu"], ["zsh", "bash"], ["-h"], ["--help"], ["ZSH"]):
@@ -329,12 +390,26 @@ def test_entry_prints_only_the_script_and_reads_no_environment(tmp_path):
     assert b"__complete" not in helped
 
 
-# 이것을 실패시키는 것: 스텁의 `export -n _bingsu_comp_tried`나 `export -n -f _bingsu_complete`를 빼는 것,
-# 불러온 스크립트 끝의 `export -n -f`를 빼는 것(`set -a` 아래에서 변수나 함수가 자식 환경에 샌다).
+# 이것을 실패시키는 것: 첫 Tab의 적재기가 `set -a`에서 allexport를 끄지 않는 것(지역 변수 `_bingsu_s` 등이 자식 환경에 샌다), 끈 뒤 다시
+# 켜지 않는 것, 스텁의 `export -n -f _bingsu_load _bingsu_complete`를 빼는 것. 적재 중에 시작한 자식(바이너리 래퍼)의 환경과, 각 명령 앞(DEBUG 함정)의
+# 환경을 모두 본다.
 @pytest.mark.skipif(not under_test("bash"), reason="bash not under test")
-def test_bash_set_a_leaks_nothing_through_the_first_tab(tmp_path):
-    init, env = init_file(tmp_path, "bash")
-    script = (f'set -a; source "{init}"; COMP_WORDS=(bingsu ""); COMP_CWORD=1; _bingsu_complete; '
-              'echo "N=${#COMPREPLY[@]}"; env | grep -c _bingsu')
+def test_bash_set_a_leaks_nothing_while_loading(tmp_path):
+    inst = Install(tmp_path)
+    env = trusted_env(tmp_path)
+    init = tmp_path / "init.bash"
+    init.write_bytes(inst.init("bash", env))
+    real = os.path.realpath(inst.exe)
+    inst.exe.unlink()
+    calls, envfile, leak = tmp_path / "calls", tmp_path / "child-env", tmp_path / "leak"
+    inst.exe.write_text(wrapper_text(real, calls, "ok", envfile))
+    inst.exe.chmod(0o755)
+    script = (f'set -a; source "{init}"; set -T; '
+              f"trap 'env | grep -E \"^(_bingsu|BASH_FUNC__bingsu)\" >> \"{leak}\"' DEBUG; "
+              'COMP_WORDS=(bingsu ""); COMP_CWORD=1; _bingsu_complete; trap - DEBUG; '
+              'echo "N=${#COMPREPLY[@]}"; case $- in *a*) echo ALLEXPORT-BACK;; esac')
     r = subprocess.run(["bash", "--noprofile", "--norc", "-c", script], env=env, capture_output=True, text=True)
-    assert "N=8" in r.stdout and r.stdout.strip().splitlines()[-1] == "0", r
+    assert "N=8" in r.stdout and "ALLEXPORT-BACK" in r.stdout and r.stderr == "", r
+    assert not leak.exists() or leak.read_text() == "", leak.read_text()
+    child = [l for l in envfile.read_text().splitlines() if re.match(r"(_bingsu|BASH_FUNC__bingsu)", l)]
+    assert child == [], child

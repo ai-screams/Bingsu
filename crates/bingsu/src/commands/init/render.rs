@@ -586,4 +586,21 @@ mod tests {
             }
         }
     }
+
+    // 이것을 실패시키는 것: init이 고정 경로를 UTF-8로 바꿔 훅과 다른 경로를 완성 스텁에 쓰는 것.
+    #[test]
+    fn completion_stub_has_the_same_exe_bytes_as_the_hooks() {
+        for shell in [Shell::Zsh, Shell::Bash, Shell::Fish] {
+            let mut inp = sample(shell);
+            inp.exe = b"/bin/\xffbin\xfe";
+            let mut s = Vec::new();
+            script_text(&inp, &mut s);
+            let mut word = Vec::new();
+            encode_word(shell, inp.exe, &mut word);
+            let mut call = word.clone();
+            call.extend_from_slice(b" __complete-v1 ");
+            assert_eq!(count(&s, &call), 1, "{shell:?}");
+            assert_eq!(count(&s, b"\xef\xbf\xbd"), 0, "{shell:?}");
+        }
+    }
 }
